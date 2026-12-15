@@ -213,7 +213,7 @@ CFLAGS   := -g -O2 -Wall -Wextra -D_GNU_SOURCE $(MACHDEP) $(INCLUDE) $(PORTLIB_C
 CXXFLAGS := -g -O2 -Wall -Wextra $(CXX_STD_FLAG) -D_GNU_SOURCE -fno-exceptions -fno-rtti $(CXXFLAGS_INIT) $(MACHDEP) $(INCLUDE) $(PORTLIB_CFLAGS)
 LDFLAGS  := $(MACHDEP) $(LIBPSL1GHT_LIB) $(PORTLIB_LIB) -Wl,-Map,$(notdir $@).map
 
-LIBS     := $(PORTLIB_LIBS) -lrsx -lgcm_sys -lio -lsysutil -lsysmodule -lnet -lnetctl -lrt -llv2 -lm
+LIBS     := -Wl,--start-group $(PORTLIB_LIBS) -lrsx -lgcm_sys -lnet -lnetctl -lio -lsysutil -lsysmodule -lrt -llv2 -lm -Wl,--end-group
 
 STRIP_BIN    := $(or $(STRIP),ppu-strip)
 SPRX_BIN     := $(or $(SPRX),sprxlinker)
