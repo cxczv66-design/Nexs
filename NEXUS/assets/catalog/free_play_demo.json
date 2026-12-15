@@ -1,0 +1,83 @@
+{
+  "catalogName": "NEXUS Free Play Directory [DEMO]",
+  "items": [
+    {
+      "id": "FP_HB_TEST_CARD",
+      "title": "[DEMO] Homebrew Arcade Reference",
+      "subtitle": "PSL1GHT Native Homebrew Category Sample",
+      "category": "native_homebrew",
+      "executionMethod": "requires_installation",
+      "license": "MIT",
+      "origin": "local_demo",
+      "compatibility": "PS3 CFW / HEN (Requires Local ELF)",
+      "artworkPath": "assets/covers/fp_homebrew.png",
+      "supportNotice": "No native game EBOOT.BIN is bundled. Install a verified homebrew build to launch.",
+      "description": "Demonstrates the Native Homebrew Games category with explicit installation state checking."
+    },
+    {
+      "id": "FP_F2P_OFFICIAL",
+      "title": "[CATALOG] Verified Free-to-Play Reference",
+      "subtitle": "Network Account & Official Client Model",
+      "category": "verified_free_to_play",
+      "executionMethod": "requires_external_service",
+      "license": "Official Storefront / Publisher Terms",
+      "origin": "local_demo",
+      "compatibility": "Official Server / Account Required",
+      "artworkPath": "assets/covers/fp_f2p.png",
+      "supportNotice": "Catalog entry only: NEXUS does not bypass account authentication or bundle commercial packages.",
+      "description": "Represents verified free-to-play titles that depend on external publisher servers and official installation."
+    },
+    {
+      "id": "FP_PD_CHESS",
+      "title": "[CATALOG] Public Domain Classic Board",
+      "subtitle": "Public Domain Ruleset & Metadata Entry",
+      "category": "public_domain",
+      "executionMethod": "catalog_entry_only",
+      "license": "CC0 / Public Domain",
+      "origin": "local_demo",
+      "compatibility": "Metadata Reference Entry",
+      "artworkPath": "assets/covers/fp_pd.png",
+      "supportNotice": "Metadata-only catalog card. No fake Play action is shown when no playable binary exists.",
+      "description": "Showcases the Public-Domain Games category with transparent availability and zero misleading launch controls."
+    },
+    {
+      "id": "FP_OSS_ENGINE",
+      "title": "[CATALOG] Open-Source Retro Port",
+      "subtitle": "GPL / BSD Community Port Entry",
+      "category": "open_source",
+      "executionMethod": "requires_installation",
+      "license": "GPL-2.0 / MIT",
+      "origin": "local_demo",
+      "compatibility": "PS3 Port Package Required",
+      "artworkPath": "assets/covers/fp_oss.png",
+      "supportNotice": "Requires compiled PS3 port installation and user-provided open data files.",
+      "description": "Represents community-ported open-source engines tracked cleanly by license and install state."
+    },
+    {
+      "id": "FP_WEB_HTML5",
+      "title": "[UNSUPPORTED] Browser WebGL Showcase",
+      "subtitle": "Modern WebAssembly / WebGL2 Runtime",
+      "category": "browser_based",
+      "executionMethod": "not_currently_supported",
+      "license": "Web Standard",
+      "origin": "local_demo",
+      "compatibility": "Desktop / Mobile Browser Only",
+      "artworkPath": "assets/covers/fp_browser.png",
+      "supportNotice": "Not currently supported on PS3 native homebrew: no WebGL2/Wasm browser engine is integrated.",
+      "description": "Honest platform disclosure: browser-based experiences require external devices and cannot be launched inside PSL1GHT."
+    },
+    {
+      "id": "FP_STREAM_CLOUD",
+      "title": "[UNSUPPORTED] Cloud Streaming Client",
+      "subtitle": "Remote Low-Latency Video Streaming",
+      "category": "streaming_service",
+      "executionMethod": "not_currently_supported",
+      "license": "External Provider Service",
+      "origin": "local_demo",
+      "compatibility": "Unsupported on PS3 Hardware",
+      "artworkPath": "assets/covers/fp_stream.png",
+      "supportNotice": "Not currently supported: hardware WebRTC/H.265 streaming emulation is out of scope for PS3.",
+      "description": "Honest disclosure for streaming services category with no fake streaming playback simulation."
+    }
+  ]
+}

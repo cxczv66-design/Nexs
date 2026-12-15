@@ -1,0 +1,168 @@
+name: NEXUS PS3 Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ps3-pkg:
+    name: Build & Package Native PS3 PKG
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run host C++17 verification & PKG validator self-tests
+        run: |
+          make -C NEXUS clean-host
+          make -C NEXUS test-host
+          python3 NEXUS/scripts/validate_pkg.py --self-test
+          python3 NEXUS/scripts/validate_pkg.py --metadata-only --dir NEXUS/release
+
+      - name: Pull PS3DEV / PSL1GHT toolchain container
+        run: |
+          set -euo pipefail
+          IMAGE=""
+          for candidate in "hldtux/ps3dev:latest" "psl1ght/psl1ght:latest"; do
+            echo "Attempting to pull ${candidate}..."
+            if docker pull "${candidate}"; then
+              IMAGE="${candidate}"
+              break
+            fi
+          done
+          if [[ -z "${IMAGE}" ]]; then
+            echo "ERROR: Could not pull any PS3DEV/PSL1GHT container image." >&2
+            exit 1
+          fi
+          DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE}" || echo "${IMAGE}")"
+          echo "Selected container: ${IMAGE} (${DIGEST})"
+          {
+            echo "PS3DEV_IMAGE=${IMAGE}"
+            echo "PS3DEV_DIGEST=${DIGEST}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Compile native PS3 ELF, SELF, EBOOT.BIN, PARAM.SFO & NEXUS.pkg
+        run: |
+          set -euo pipefail
+          mkdir -p NEXUS/release
+          docker run --rm \
+            -e NEXUS_CONTAINER_IMAGE="${PS3DEV_DIGEST}" \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work/NEXUS \
+            "${PS3DEV_IMAGE}" \
+            bash -lc '
+              set -euo pipefail
+              if [[ -z "${PS3DEV:-}" && -d "/usr/local/ps3dev" ]]; then
+                export PS3DEV="/usr/local/ps3dev"
+              fi
+              if [[ -z "${PSL1GHT:-}" ]]; then
+                if [[ -n "${PS3DEV:-}" && -f "${PS3DEV}/psl1ght/ppu_rules" ]]; then
+                  export PSL1GHT="${PS3DEV}/psl1ght"
+                elif [[ -n "${PS3DEV:-}" && -f "${PS3DEV}/ppu_rules" ]]; then
+                  export PSL1GHT="${PS3DEV}"
+                elif [[ -f "/usr/local/ps3dev/psl1ght/ppu_rules" ]]; then
+                  export PS3DEV="/usr/local/ps3dev"
+                  export PSL1GHT="${PS3DEV}/psl1ght"
+                elif [[ -f "/usr/local/ps3dev/ppu_rules" ]]; then
+                  export PS3DEV="/usr/local/ps3dev"
+                  export PSL1GHT="${PS3DEV}"
+                fi
+              fi
+              if [[ -z "${PS3DEV:-}" && -n "${PSL1GHT:-}" ]]; then
+                export PS3DEV="${PSL1GHT}"
+              fi
+              for bindir in "${PS3DEV:-}/bin" "${PS3DEV:-}/ppu/bin" "${PS3DEV:-}/spu/bin" "${PSL1GHT:-}/bin"; do
+                if [[ -d "${bindir}" && ":${PATH}:" != *":${bindir}:"* ]]; then
+                  export PATH="${bindir}:${PATH}"
+                fi
+              done
+              if [[ -z "${PORTLIBS_PPU:-}" ]]; then
+                for pdir in "${PORTLIBS:-}" "${PS3DEV:-}/portlibs/ppu" "${PSL1GHT:-}/portlibs/ppu"; do
+                  if [[ -n "${pdir}" && -d "${pdir}" ]]; then
+                    export PORTLIBS_PPU="${pdir}"
+                    break
+                  fi
+                done
+              fi
+
+              echo "PS3DEV=${PS3DEV:-unset}"
+              echo "PSL1GHT=${PSL1GHT:-unset}"
+              echo "PORTLIBS_PPU=${PORTLIBS_PPU:-none}"
+              command -v ppu-g++ || { echo "ERROR: ppu-g++ missing" >&2; exit 1; }
+              command -v make_self_npdrm || { echo "ERROR: make_self_npdrm missing" >&2; exit 1; }
+              PPU_VER="$(ppu-g++ --version | head -n1)"
+              echo "PPU_COMPILER=${PPU_VER}"
+
+              printf "NEXUS_PPU_VERSION=%s\nNEXUS_PORTLIBS=%s\n" "${PPU_VER}" "${PORTLIBS_PPU:-none}" > release/toolchain_env.txt
+
+              make clean
+              make release 2>&1 | tee release/ps3_build.log
+            '
+
+      - name: Strictly validate PS3 binaries, PKG header & SHA-256 checksums
+        run: |
+          set -euo pipefail
+          if [[ -f NEXUS/release/toolchain_env.txt ]]; then
+            set -a
+            source NEXUS/release/toolchain_env.txt
+            set +a
+          fi
+          export NEXUS_CONTAINER_IMAGE="${PS3DEV_DIGEST}"
+          python3 NEXUS/scripts/validate_pkg.py --dir NEXUS/release --strict --write-report
+          (cd NEXUS/release && sha256sum -c SHA256SUMS.txt)
+          rm -f NEXUS/release/toolchain_env.txt
+
+      - name: Stage release bundle directory
+        run: |
+          set -euo pipefail
+          rm -rf ps3_release_artifact
+          mkdir -p ps3_release_artifact
+          cp \
+            NEXUS/release/NEXUS.pkg \
+            NEXUS/release/NEXUS.elf \
+            NEXUS/release/NEXUS.self \
+            NEXUS/release/PARAM.SFO \
+            NEXUS/release/ICON0.PNG \
+            NEXUS/release/SHA256SUMS.txt \
+            NEXUS/release/BUILD_REPORT.md \
+            NEXUS/release/USB_INSTALLATION_GUIDE.md \
+            NEXUS/release/ps3_build.log \
+            ps3_release_artifact/
+          ls -lh ps3_release_artifact/
+
+      - name: Upload NEXUS-PS3-RELEASE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NEXUS-PS3-RELEASE
+          path: ps3_release_artifact/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "NEXUS ${{ github.ref_name }} (PS3 CFW & HEN)"
+          body: |
+            Automated native PlayStation 3 homebrew release built with PSL1GHT / PS3DEV.
+
+            - **Title / Title ID**: `NEXUS` / `NEXUS0001`
+            - **Content ID**: `UP0001-NEXUS0001_00-0000000000000001`
+            - **Compatibility**: PS3 CFW (Cobra & Standard) & PS3HEN (HFW)
+
+            Download `NEXUS.pkg` directly below, verify its SHA-256 against `SHA256SUMS.txt`, and follow `USB_INSTALLATION_GUIDE.md`.
+          files: |
+            ps3_release_artifact/NEXUS.pkg
+            ps3_release_artifact/NEXUS.elf
+            ps3_release_artifact/NEXUS.self
+            ps3_release_artifact/SHA256SUMS.txt
+            ps3_release_artifact/BUILD_REPORT.md
+            ps3_release_artifact/USB_INSTALLATION_GUIDE.md

@@ -1,0 +1,13 @@
+# NEXUS Milestone 04 Release Artifacts — SHA-256 Checksums
+#
+# HONEST BUILD STATUS IN THIS CONTAINER:
+# Native PlayStation 3 binaries (NEXUS.elf, NEXUS.self, NEXUS.pkg) could NOT be
+# generated inside this Linux x86_64 container because the ps3dev / PSL1GHT PPU
+# cross-compiler toolchain (ppu-gcc, ppu-g++, make_self_npdrm, pkg.py) is absent.
+# No fake, empty, or placeholder .elf / .self / .pkg files were created.
+#
+# Verified metadata and packaging artifacts generated in NEXUS/release/:
+419ba5028d7301edba4cacf51c13f97694c3e913e94aa6aaf967b28f9c53821f  ICON0.PNG
+a75d2088452543b89b4cb506806f8954c4ab5879d0e5a72bc2f93e651d138c49  PARAM.SFO
+8d0837a0c067c2165913b8224967ad2f95cb527ac6dd0f18c3bf13d51fbb4d8e  ../config/sfo.xml
+13c77687aa5dbdc296244522744b900cb2e6b7246a35e238780a21b6f5bd24c6  ../scripts/build_release.sh

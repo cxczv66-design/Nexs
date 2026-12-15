@@ -1,0 +1,8 @@
+{
+  "name": "NEXUS PS3 Homebrew Foundation",
+  "description": "Native PlayStation 3 (PSL1GHT/PS3DEV) C/C++ Homebrew ecosystem foundation and codebase explorer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
