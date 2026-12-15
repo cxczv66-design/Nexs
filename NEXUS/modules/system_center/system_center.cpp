@@ -5,12 +5,8 @@
 #include <sys/stat.h>
 
 #if !defined(NEXUS_HOST_BUILD) && (defined(__lv2__) || defined(__PPU__))
+#include <ppu-lv2.h>
 #include <sys/file.h>
-#if defined(__has_include)
-#if __has_include(<lv2/sysfs.h>)
-#include <lv2/sysfs.h>
-#endif
-#endif
 #else
 #include <sys/statvfs.h>
 #endif
@@ -24,6 +20,14 @@ bool usbPathExists(const char* path) noexcept {
     if (!path) return false;
     struct stat st {};
     return ::stat(path, &st) == 0;
+}
+
+s32 ps3FsGetFreeSize(const char* path, u32* blockSize, u64* freeBlocks) noexcept {
+    lv2syscall3(840,
+                reinterpret_cast<u64>(path),
+                reinterpret_cast<u64>(blockSize),
+                reinterpret_cast<u64>(freeBlocks));
+    return_to_user_prog(s32);
 }
 
 } // namespace
@@ -107,7 +111,7 @@ void SystemCenter::refresh(const CompatibilityLayer& compat,
 
     u32 blockSize = 0;
     u64 freeBlocks = 0;
-    if (caps.hdd0Available && sysFsGetFreeSize("/dev_hdd0", &blockSize, &freeBlocks) == 0) {
+    if (caps.hdd0Available && ps3FsGetFreeSize("/dev_hdd0", &blockSize, &freeBlocks) == 0) {
         m_snapshot.hddKnown = true;
         m_snapshot.hddFreeBytes = static_cast<u64>(blockSize) * freeBlocks;
         m_snapshot.hddTotalBytes = 0;

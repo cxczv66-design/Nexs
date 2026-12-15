@@ -159,7 +159,8 @@ const CachedGlyph* FontEngine::getOrRasterizeFtGlyph(u32 codepoint, u16 pxSize) 
     }
 
     const FT_GlyphSlot slot = primary->glyph;
-    if (slot->bitmap.width > 256u || slot->bitmap.rows > 256u) {
+    if (static_cast<u64>(slot->bitmap.width) > 256ull ||
+        static_cast<u64>(slot->bitmap.rows) > 256ull) {
         return nullptr;
     }
 

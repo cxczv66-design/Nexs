@@ -183,8 +183,14 @@ else ifneq ($(wildcard $(PORTLIBS_PPU)/lib/libpolarssl.a),)
 PORTLIB_LIBS   += -lpolarssl
 else ifneq ($(wildcard $(PORTLIBS_PPU)/lib/libwolfssl.a),)
 PORTLIB_LIBS   += -lwolfssl
+else ifneq ($(wildcard $(PORTLIBS_PPU)/lib/libssl.a),)
+PORTLIB_LIBS   += -lssl -lcrypto
 endif
 NEEDS_ZLIB     := 1
+endif
+
+ifneq ($(wildcard $(PORTLIBS_PPU)/lib/libbz2.a),)
+PORTLIB_LIBS   += -lbz2
 endif
 
 ifdef NEEDS_ZLIB

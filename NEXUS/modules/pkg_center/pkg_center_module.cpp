@@ -10,12 +10,8 @@
 #include <sys/stat.h>
 
 #if !defined(NEXUS_HOST_BUILD) && (defined(__lv2__) || defined(__PPU__))
+#include <ppu-lv2.h>
 #include <sys/file.h>
-#if defined(__has_include)
-#if __has_include(<lv2/sysfs.h>)
-#include <lv2/sysfs.h>
-#endif
-#endif
 #else
 #include <sys/statvfs.h>
 #endif
@@ -23,6 +19,16 @@
 namespace nexus {
 
 namespace {
+
+#if !defined(NEXUS_HOST_BUILD) && (defined(__lv2__) || defined(__PPU__))
+s32 ps3FsGetFreeSize(const char* path, u32* blockSize, u64* freeBlocks) noexcept {
+    lv2syscall3(840,
+                reinterpret_cast<u64>(path),
+                reinterpret_cast<u64>(blockSize),
+                reinterpret_cast<u64>(freeBlocks));
+    return_to_user_prog(s32);
+}
+#endif
 
 bool hasPkgExtension(const char* name) noexcept {
     if (!name) return false;
@@ -138,7 +144,7 @@ bool SystemStorageSpaceProbe::queryFreeBytes(const char* path, u64& outFreeBytes
     u32 blockSize = 0;
     u64 freeBlocks = 0;
     const char* probePath = (std::strncmp(path, "/dev_hdd0", 9) == 0) ? "/dev_hdd0" : path;
-    if (sysFsGetFreeSize(probePath, &blockSize, &freeBlocks) == 0) {
+    if (ps3FsGetFreeSize(probePath, &blockSize, &freeBlocks) == 0) {
         outFreeBytes = static_cast<u64>(blockSize) * freeBlocks;
         return true;
     }

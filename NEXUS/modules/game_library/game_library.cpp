@@ -6,9 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
 #include <cstdio>
-#include <cstdlib>
 #include <dirent.h>
 #include <sstream>
 #include <sys/stat.h>
@@ -19,14 +17,14 @@ namespace {
 
 bool parseStrictU64(const std::string& s, u64& out) noexcept {
     if (s.empty()) return false;
+    u64 val = 0;
     for (unsigned char ch : s) {
         if (!std::isdigit(ch)) return false;
+        const u64 d = static_cast<u64>(ch - '0');
+        if (val > (0xFFFFFFFFFFFFFFFFull - d) / 10ull) return false;
+        val = val * 10ull + d;
     }
-    errno = 0;
-    char* endPtr = nullptr;
-    const unsigned long long val = std::strtoull(s.c_str(), &endPtr, 10);
-    if (errno == ERANGE || !endPtr || *endPtr != '\0') return false;
-    out = static_cast<u64>(val);
+    out = val;
     return true;
 }
 
