@@ -181,6 +181,8 @@ ifneq ($(wildcard $(PORTLIBS_PPU)/lib/libmbedtls.a),)
 PORTLIB_LIBS   += -lmbedtls -lmbedx509 -lmbedcrypto
 else ifneq ($(wildcard $(PORTLIBS_PPU)/lib/libpolarssl.a),)
 PORTLIB_LIBS   += -lpolarssl
+else ifneq ($(wildcard $(PORTLIBS_PPU)/lib/libwolfssl.a),)
+PORTLIB_LIBS   += -lwolfssl
 endif
 NEEDS_ZLIB     := 1
 endif
@@ -190,8 +192,8 @@ PORTLIB_LIBS   += -lz
 endif
 endif
 
-# Detect supported C++ standard on the installed ppu-g++ (prefers C++17, falls back cleanly to C++14/C++11)
-CXX_STD_FLAG := $(shell $(CXX) -std=c++17 -E -x c++ /dev/null >/dev/null 2>&1 && echo -std=c++17 || ( $(CXX) -std=c++14 -E -x c++ /dev/null >/dev/null 2>&1 && echo -std=c++14 || echo -std=c++11 ))
+# Detect supported GNU C++ standard on the installed ppu-g++ (avoids __STRICT_ANSI__ hiding C99 stdio in Newlib)
+CXX_STD_FLAG := $(shell printf '\043include <cstdio>\n\043include <string>\nint main(){return 0;}\n' | $(CXX) -std=gnu++17 -D_GNU_SOURCE $(CXXFLAGS_INIT) -x c++ - -fsyntax-only >/dev/null 2>&1 && echo -std=gnu++17 || ( printf '\043include <cstdio>\n\043include <string>\nint main(){return 0;}\n' | $(CXX) -std=gnu++14 -D_GNU_SOURCE $(CXXFLAGS_INIT) -x c++ - -fsyntax-only >/dev/null 2>&1 && echo -std=gnu++14 || echo -std=gnu++11 ))
 
 export LD := $(CXX)
 
@@ -201,8 +203,8 @@ export INCLUDE := $(INCLUDE) \
                   $(PORTLIB_INC) \
                   -I$(TOPDIR)/$(BUILD)
 
-CFLAGS   := -g -O2 -Wall -Wextra $(MACHDEP) $(INCLUDE) $(PORTLIB_CFLAGS)
-CXXFLAGS := -g -O2 -Wall -Wextra $(CXX_STD_FLAG) -fno-exceptions -fno-rtti $(CXXFLAGS_INIT) $(MACHDEP) $(INCLUDE) $(PORTLIB_CFLAGS)
+CFLAGS   := -g -O2 -Wall -Wextra -D_GNU_SOURCE $(MACHDEP) $(INCLUDE) $(PORTLIB_CFLAGS)
+CXXFLAGS := -g -O2 -Wall -Wextra $(CXX_STD_FLAG) -D_GNU_SOURCE -fno-exceptions -fno-rtti $(CXXFLAGS_INIT) $(MACHDEP) $(INCLUDE) $(PORTLIB_CFLAGS)
 LDFLAGS  := $(MACHDEP) $(LIBPSL1GHT_LIB) $(PORTLIB_LIB) -Wl,-Map,$(notdir $@).map
 
 LIBS     := $(PORTLIB_LIBS) -lrsx -lgcm_sys -lio -lsysutil -lsysmodule -lnet -lnetctl -lrt -llv2 -lm
