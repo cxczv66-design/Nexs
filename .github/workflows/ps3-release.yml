@@ -111,9 +111,12 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -f NEXUS/release/toolchain_env.txt ]]; then
-            set -a
-            source NEXUS/release/toolchain_env.txt
-            set +a
+            while IFS='=' read -r key val; do
+              case "${key}" in
+                NEXUS_PPU_VERSION) export NEXUS_PPU_VERSION="${val}" ;;
+                NEXUS_PORTLIBS) export NEXUS_PORTLIBS="${val}" ;;
+              esac
+            done < NEXUS/release/toolchain_env.txt
           fi
           export NEXUS_CONTAINER_IMAGE="${PS3DEV_DIGEST}"
           python3 NEXUS/scripts/validate_pkg.py --dir NEXUS/release --strict --write-report
