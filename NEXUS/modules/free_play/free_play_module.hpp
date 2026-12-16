@@ -64,8 +64,8 @@ struct FreePlayEntry {
 
 class FreePlayModule {
 public:
-    static constexpr std::size_t kMaxEntries = 64u;
-    static constexpr std::size_t kMaxJsonBytes = 256u * 1024u;
+    static constexpr std::size_t kMaxEntries = 2048u;
+    static constexpr std::size_t kMaxJsonBytes = 2u * 1024u * 1024u;
 
     FreePlayModule() noexcept = default;
 

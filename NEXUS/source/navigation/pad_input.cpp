@@ -102,6 +102,8 @@ void PadInput::update(float dtSeconds) noexcept {
     if (paddata.BTN_R2)       mask |= static_cast<u32>(PadButton::R2);
     if (paddata.BTN_START)    mask |= static_cast<u32>(PadButton::Start);
     if (paddata.BTN_SELECT)   mask |= static_cast<u32>(PadButton::Select);
+    if (paddata.BTN_L3)       mask |= static_cast<u32>(PadButton::L3);
+    if (paddata.BTN_R3)       mask |= static_cast<u32>(PadButton::R3);
 
     updateFromRaw(true, mask, static_cast<u8>(paddata.ANA_L_H), static_cast<u8>(paddata.ANA_L_V), dtSeconds);
 #else

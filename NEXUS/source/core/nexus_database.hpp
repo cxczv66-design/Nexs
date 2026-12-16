@@ -13,7 +13,8 @@ enum class GameSource : u8 {
     Hdd0NpDrm,
     UsbFat32,
     OpticalBdvd,
-    RemoteStore
+    RemoteStore,
+    MergedCatalog
 };
 
 struct GameEntry {

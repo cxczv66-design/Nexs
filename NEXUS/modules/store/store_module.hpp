@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace nexus {
@@ -30,6 +31,12 @@ enum class StoreSyncState : u8 {
     ErrorFallback = 4
 };
 
+struct CatalogSourceSummary {
+    std::string sourceName;
+    std::size_t addedCount{0};
+    std::size_t updatedCount{0};
+};
+
 class StoreModule {
 public:
     StoreModule() noexcept = default;
@@ -38,6 +45,23 @@ public:
     Result loadFromJson(const std::string& jsonText,
                         CatalogOrigin defaultOrigin,
                         ErrorLog* log = nullptr) noexcept;
+
+    // Merge additional local or external JSON catalogs with O(1) ID deduplication
+    Result mergeCatalogDocument(const StoreCatalogDocument& doc,
+                                CatalogSourceSummary& outSummary,
+                                ErrorLog* log = nullptr) noexcept;
+    Result mergeFromJson(const std::string& jsonText,
+                         CatalogOrigin defaultOrigin,
+                         const std::string& sourceLabelOverride,
+                         CatalogSourceSummary& outSummary,
+                         ErrorLog* log = nullptr) noexcept;
+    Result mergeLocalCatalogFile(const StorageEngine& storage,
+                                 const char* path,
+                                 const std::string& sourceLabelOverride,
+                                 CatalogSourceSummary& outSummary,
+                                 ErrorLog* log = nullptr) noexcept;
+    const std::vector<CatalogSourceSummary>& mergedSources() const noexcept { return m_mergedSources; }
+    u64 dataRevision() const noexcept { return m_revision; }
 
     void setRemoteCatalogUrl(const std::string& url) { m_remoteCatalogUrl = url; }
     const std::string& remoteCatalogUrl() const noexcept { return m_remoteCatalogUrl; }
@@ -70,13 +94,18 @@ public:
     static std::string originBadgeText(CatalogOrigin origin);
 
 private:
+    void rebuildIdMap();
+
     StoreCatalogDocument m_doc{};
+    std::unordered_map<std::string, std::size_t> m_indexById;
+    std::vector<CatalogSourceSummary> m_mergedSources;
     std::string m_remoteCatalogUrl;
     StoreSyncState m_syncState{StoreSyncState::LocalDemoReady};
     ErrorCode m_lastError{ErrorCode::Ok};
     std::string m_statusMessage;
     u32 m_pendingRequestId{0};
     bool m_refreshInFlight{false};
+    u64 m_revision{1};
 };
 
 } // namespace nexus

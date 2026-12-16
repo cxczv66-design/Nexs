@@ -122,14 +122,14 @@ void ThemeEngine::applyPreset(ThemePresetId id) noexcept {
     switch (id) {
         case ThemePresetId::NexusBlue:
             m_config.primary = Color{0, 212, 255, 255};
-            m_config.secondary = Color{168, 85, 247, 255};
-            m_config.bgTop = Color{5, 7, 14, 255};
-            m_config.bgBottom = Color{16, 17, 38, 255};
-            m_config.panelBg = Color{14, 20, 38, 218};
-            m_config.panelActiveBg = Color{20, 34, 66, 238};
-            m_config.borderDim = Color{52, 74, 128, 190};
-            m_config.textPrimary = Color{242, 246, 255, 255};
-            m_config.textMuted = Color{148, 168, 204, 255};
+            m_config.secondary = Color{139, 92, 246, 255};
+            m_config.bgTop = Color{5, 8, 20, 255};
+            m_config.bgBottom = Color{14, 15, 36, 255};
+            m_config.panelBg = Color{12, 18, 36, 224};
+            m_config.panelActiveBg = Color{20, 32, 64, 242};
+            m_config.borderDim = Color{48, 70, 124, 185};
+            m_config.textPrimary = Color{244, 248, 255, 255};
+            m_config.textMuted = Color{150, 170, 210, 255};
             m_config.backgroundStyle = BackgroundStyle::ObsidianGradient;
             break;
 
@@ -138,8 +138,8 @@ void ThemeEngine::applyPreset(ThemePresetId id) noexcept {
             m_config.secondary = Color{0, 224, 255, 255};
             m_config.bgTop = Color{10, 5, 20, 255};
             m_config.bgBottom = Color{28, 10, 44, 255};
-            m_config.panelBg = Color{22, 12, 42, 220};
-            m_config.panelActiveBg = Color{38, 18, 72, 240};
+            m_config.panelBg = Color{22, 12, 42, 224};
+            m_config.panelActiveBg = Color{38, 18, 72, 242};
             m_config.borderDim = Color{104, 58, 152, 190};
             m_config.textPrimary = Color{248, 244, 255, 255};
             m_config.textMuted = Color{180, 156, 216, 255};
@@ -151,8 +151,8 @@ void ThemeEngine::applyPreset(ThemePresetId id) noexcept {
             m_config.secondary = Color{226, 232, 240, 255};
             m_config.bgTop = Color{6, 8, 13, 255};
             m_config.bgBottom = Color{15, 21, 34, 255};
-            m_config.panelBg = Color{16, 22, 34, 214};
-            m_config.panelActiveBg = Color{28, 39, 58, 236};
+            m_config.panelBg = Color{16, 22, 34, 220};
+            m_config.panelActiveBg = Color{28, 39, 58, 240};
             m_config.borderDim = Color{64, 82, 110, 180};
             m_config.textPrimary = Color{248, 250, 252, 255};
             m_config.textMuted = Color{148, 163, 184, 255};
@@ -164,8 +164,8 @@ void ThemeEngine::applyPreset(ThemePresetId id) noexcept {
             m_config.secondary = Color{251, 146, 60, 255};
             m_config.bgTop = Color{14, 5, 9, 255};
             m_config.bgBottom = Color{32, 10, 18, 255};
-            m_config.panelBg = Color{28, 12, 18, 220};
-            m_config.panelActiveBg = Color{52, 18, 30, 238};
+            m_config.panelBg = Color{28, 12, 18, 224};
+            m_config.panelActiveBg = Color{52, 18, 30, 240};
             m_config.borderDim = Color{136, 52, 74, 190};
             m_config.textPrimary = Color{255, 242, 245, 255};
             m_config.textMuted = Color{208, 152, 168, 255};

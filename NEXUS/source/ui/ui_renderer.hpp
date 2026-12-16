@@ -61,8 +61,21 @@ public:
                         const char* btnGlyph, const std::string& labelUtf8,
                         Color btnColor, Color textColor, bool rtl) const noexcept;
 
+    void drawPsButtonPill(GraphicsEngine& gfx, FontEngine& font, Rect bounds,
+                          const char* glyph, Color accent, Color bg) const noexcept;
+
+    void drawCtaPill(GraphicsEngine& gfx, FontEngine& font, Rect bounds,
+                     const std::string& labelUtf8, Color primary, Color secondary,
+                     bool focused, bool rtl) const noexcept;
+
+    void drawToastBanner(GraphicsEngine& gfx, FontEngine& font, Rect bounds,
+                         const std::string& textUtf8, IconId icon,
+                         Color primary, Color secondary, bool rtl) const noexcept;
+
     float pulsePhase() const noexcept { return m_pulsePhase; }
     u8 animatedFocusAlpha(u8 baseAlpha = 140) const noexcept;
+    static float smoothApproach(float current, float target, float dtSeconds,
+                                float speed, u8 animationIntensity) noexcept;
 
 private:
     std::array<UiParticle, kParticleCount> m_particles{};

@@ -206,6 +206,8 @@ void GraphicsEngine::cleanupResources() noexcept {
 #endif
 
     m_shadowBuffer.clear();
+    m_backdropCache.clear();
+    m_backdropCacheValid = false;
     m_activeBuffer = nullptr;
     m_initialized = false;
 }
@@ -350,47 +352,126 @@ void GraphicsEngine::drawAlphaPixel(i32 x, i32 y, Color color, u8 coverage) noex
 }
 
 void GraphicsEngine::clearBackdrop() noexcept {
-    clearGradientBackdrop(Color{5, 7, 14, 255},
-                          Color{16, 17, 38, 255},
-                          Color{0, 210, 255, 220},
-                          Color{155, 65, 255, 190},
-                          false);
+    clearCinematicBackdrop(Color{5, 8, 20, 255},
+                           Color{14, 15, 36, 255},
+                           Color{0, 212, 255, 220},
+                           Color{139, 92, 246, 190},
+                           Color{0, 212, 255, 48},
+                           false);
 }
 
 void GraphicsEngine::clearGradientBackdrop(Color top, Color bottom,
                                            Color topAccent, Color bottomAccent,
                                            bool drawGrid) noexcept {
+    clearCinematicBackdrop(top, bottom, topAccent, bottomAccent,
+                           Color{topAccent.r, topAccent.g, topAccent.b, 40}, drawGrid);
+}
+
+void GraphicsEngine::clearCinematicBackdrop(Color top, Color bottom,
+                                            Color topAccent, Color bottomAccent,
+                                            Color ambientSpotlight, bool drawGrid) noexcept {
     if (!m_activeBuffer) return;
-    const i32 w = static_cast<i32>(m_display.width);
-    const i32 h = static_cast<i32>(m_display.height);
-    const i32 denom = (h > 1) ? (h - 1) : 1;
+    const std::size_t pixelCount = static_cast<std::size_t>(m_display.width) * m_display.height;
+    if (pixelCount == 0) return;
 
-    for (i32 y = 0; y < h; ++y) {
-        const i32 r = static_cast<i32>(top.r) + ((static_cast<i32>(bottom.r) - top.r) * y) / denom;
-        const i32 g = static_cast<i32>(top.g) + ((static_cast<i32>(bottom.g) - top.g) * y) / denom;
-        const i32 b = static_cast<i32>(top.b) + ((static_cast<i32>(bottom.b) - top.b) * y) / denom;
-        const u32 rowColor = (static_cast<u32>(r) << 16) |
-                             (static_cast<u32>(g) << 8) |
-                             static_cast<u32>(b);
-        u32* row = m_activeBuffer + static_cast<std::size_t>(y) * m_display.width;
-        for (i32 x = 0; x < w; ++x) {
-            row[x] = rowColor;
+    const BackdropCacheKey key{
+        m_display.width,
+        m_display.height,
+        top.toXrgb(),
+        bottom.toXrgb(),
+        topAccent.toXrgb(),
+        bottomAccent.toXrgb(),
+        ambientSpotlight.toXrgb(),
+        ambientSpotlight.a,
+        drawGrid
+    };
+
+    if (!m_backdropCacheValid || !(m_backdropKey == key) || m_backdropCache.size() != pixelCount) {
+        m_backdropCache.resize(pixelCount);
+        const i32 w = static_cast<i32>(m_display.width);
+        const i32 h = static_cast<i32>(m_display.height);
+        const i32 denom = (h > 1) ? (h - 1) : 1;
+        const i32 gridStep = m_display.is1080p ? 64 : 48;
+
+        // Ambient OmniDash/LiftOff upper-right spotlight + lower-left purple counter-glow
+        const i32 spotCx = (w * 68) / 100;
+        const i32 spotCy = (h * 26) / 100;
+        const i64 spotRadSq = static_cast<i64>((w * 52) / 100) * static_cast<i64>((w * 52) / 100);
+        const u32 spotStrength = ambientSpotlight.a;
+
+        const i32 secCx = (w * 16) / 100;
+        const i32 secCy = (h * 84) / 100;
+        const i64 secRadSq = static_cast<i64>((w * 42) / 100) * static_cast<i64>((w * 42) / 100);
+
+        for (i32 y = 0; y < h; ++y) {
+            const i32 baseR = static_cast<i32>(top.r) + ((static_cast<i32>(bottom.r) - top.r) * y) / denom;
+            const i32 baseG = static_cast<i32>(top.g) + ((static_cast<i32>(bottom.g) - top.g) * y) / denom;
+            const i32 baseB = static_cast<i32>(top.b) + ((static_cast<i32>(bottom.b) - top.b) * y) / denom;
+            const bool gridRow = drawGrid && ((y % gridStep) == 0);
+            const i64 dySpot = static_cast<i64>(y - spotCy);
+            const i64 dySpotSq = dySpot * dySpot;
+            const i64 dySec = static_cast<i64>(y - secCy);
+            const i64 dySecSq = dySec * dySec;
+
+            u32* row = m_backdropCache.data() + static_cast<std::size_t>(y) * m_display.width;
+            for (i32 x = 0; x < w; ++x) {
+                i32 r = baseR;
+                i32 g = baseG;
+                i32 b = baseB;
+
+                if (spotStrength > 0 && spotRadSq > 0) {
+                    const i64 dx = static_cast<i64>(x - spotCx);
+                    const i64 d2 = dx * dx + dySpotSq;
+                    if (d2 < spotRadSq) {
+                        const i64 falloff = ((spotRadSq - d2) * 255) / spotRadSq;
+                        const u32 alpha = static_cast<u32>((falloff * spotStrength) / 255);
+                        r += static_cast<i32>((static_cast<u32>(ambientSpotlight.r) * alpha) / 420u);
+                        g += static_cast<i32>((static_cast<u32>(ambientSpotlight.g) * alpha) / 420u);
+                        b += static_cast<i32>((static_cast<u32>(ambientSpotlight.b) * alpha) / 420u);
+                    }
+                }
+
+                if (secRadSq > 0) {
+                    const i64 dx2 = static_cast<i64>(x - secCx);
+                    const i64 d22 = dx2 * dx2 + dySecSq;
+                    if (d22 < secRadSq) {
+                        const i64 falloff2 = ((secRadSq - d22) * 140) / secRadSq;
+                        r += static_cast<i32>((static_cast<u32>(bottomAccent.r) * static_cast<u32>(falloff2)) / 1000u);
+                        g += static_cast<i32>((static_cast<u32>(bottomAccent.g) * static_cast<u32>(falloff2)) / 1000u);
+                        b += static_cast<i32>((static_cast<u32>(bottomAccent.b) * static_cast<u32>(falloff2)) / 1000u);
+                    }
+                }
+
+                if (gridRow || (drawGrid && ((x % gridStep) == 0))) {
+                    r += static_cast<i32>(topAccent.r / 14);
+                    g += static_cast<i32>(topAccent.g / 14);
+                    b += static_cast<i32>(topAccent.b / 14);
+                }
+
+                r = std::min<i32>(255, std::max<i32>(0, r));
+                g = std::min<i32>(255, std::max<i32>(0, g));
+                b = std::min<i32>(255, std::max<i32>(0, b));
+                row[x] = (static_cast<u32>(r) << 16) | (static_cast<u32>(g) << 8) | static_cast<u32>(b);
+            }
         }
+
+        // Crisp neon top & bottom accent hairlines
+        const u32 topPx = topAccent.toXrgb();
+        const u32 botPx = bottomAccent.toXrgb();
+        for (i32 y = 0; y < 2 && y < h; ++y) {
+            u32* rTop = m_backdropCache.data() + static_cast<std::size_t>(y) * m_display.width;
+            u32* rBot = m_backdropCache.data() + static_cast<std::size_t>(h - 1 - y) * m_display.width;
+            for (i32 x = 0; x < w; ++x) {
+                rTop[x] = topPx;
+                rBot[x] = botPx;
+            }
+        }
+
+        m_backdropKey = key;
+        m_backdropCacheValid = true;
     }
 
-    if (drawGrid) {
-        const i32 step = m_display.is1080p ? 64 : 48;
-        const Color gridCol{topAccent.r, topAccent.g, topAccent.b, 22};
-        for (i32 x = 0; x < w; x += step) {
-            fillRect(Rect{x, 0, 1, h}, gridCol);
-        }
-        for (i32 y = 0; y < h; y += step) {
-            fillRect(Rect{0, y, w, 1}, gridCol);
-        }
-    }
-
-    fillRect(Rect{0, 0, w, 3}, topAccent);
-    fillRect(Rect{0, h - 3, w, 3}, bottomAccent);
+    std::memcpy(m_activeBuffer, m_backdropCache.data(), pixelCount * sizeof(u32));
 }
 
 void GraphicsEngine::fillRect(Rect rect, Color color) noexcept {
@@ -420,6 +501,42 @@ void GraphicsEngine::fillRect(Rect rect, Color color) noexcept {
                 const u32 g = (fgG + ((dst >> 8) & 0xFFu) * invAlpha) / 255u;
                 const u32 b = (fgB + (dst & 0xFFu) * invAlpha) / 255u;
                 row[x] = (r << 16) | (g << 8) | b;
+            }
+        }
+    }
+}
+
+void GraphicsEngine::fillHorizontalGradientRect(Rect rect, Color left, Color right) noexcept {
+    if (!m_activeBuffer) return;
+    i32 x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    if (!clipRectToBounds(rect, x0, y0, x1, y1)) return;
+    const i32 denom = std::max<i32>(1, rect.w - 1);
+
+    for (i32 x = x0; x < x1; ++x) {
+        const i32 t = x - rect.x;
+        const u8 a = static_cast<u8>(static_cast<i32>(left.a) + ((static_cast<i32>(right.a) - left.a) * t) / denom);
+        if (a == 0) continue;
+        const u8 r = static_cast<u8>(static_cast<i32>(left.r) + ((static_cast<i32>(right.r) - left.r) * t) / denom);
+        const u8 g = static_cast<u8>(static_cast<i32>(left.g) + ((static_cast<i32>(right.g) - left.g) * t) / denom);
+        const u8 b = static_cast<u8>(static_cast<i32>(left.b) + ((static_cast<i32>(right.b) - left.b) * t) / denom);
+
+        if (a == 255) {
+            const u32 packed = (static_cast<u32>(r) << 16) | (static_cast<u32>(g) << 8) | b;
+            for (i32 y = y0; y < y1; ++y) {
+                m_activeBuffer[static_cast<std::size_t>(y) * m_display.width + x] = packed;
+            }
+        } else {
+            const u32 invA = 255u - a;
+            const u32 fgR = static_cast<u32>(r) * a;
+            const u32 fgG = static_cast<u32>(g) * a;
+            const u32 fgB = static_cast<u32>(b) * a;
+            for (i32 y = y0; y < y1; ++y) {
+                u32& dstPx = m_activeBuffer[static_cast<std::size_t>(y) * m_display.width + x];
+                const u32 dst = dstPx;
+                const u32 outR = (fgR + ((dst >> 16) & 0xFFu) * invA) / 255u;
+                const u32 outG = (fgG + ((dst >> 8) & 0xFFu) * invA) / 255u;
+                const u32 outB = (fgB + (dst & 0xFFu) * invA) / 255u;
+                dstPx = (outR << 16) | (outG << 8) | outB;
             }
         }
     }
@@ -518,6 +635,18 @@ void GraphicsEngine::drawRoundedOutline(Rect rect, i32 radius, i32 thickness, Co
     }
 }
 
+void GraphicsEngine::drawDropShadow(Rect rect, i32 radius, i32 spread, u8 maxAlpha) noexcept {
+    if (!m_activeBuffer || spread <= 0 || maxAlpha == 0) return;
+    const i32 steps = std::min<i32>(3, spread);
+    for (i32 i = steps; i >= 1; --i) {
+        const i32 pad = (spread * i) / steps;
+        const u8 alpha = static_cast<u8>((static_cast<u32>(maxAlpha) * static_cast<u32>(steps + 1 - i)) /
+                                         static_cast<u32>(steps * 2));
+        fillRoundedRect(Rect{rect.x - pad, rect.y - pad / 2 + 4, rect.w + 2 * pad, rect.h + 2 * pad},
+                        radius + pad, Color{2, 4, 12, alpha});
+    }
+}
+
 void GraphicsEngine::drawGlassPanel(Rect rect, Color fill, Color border, bool focused) noexcept {
     fillRect(rect, fill);
     drawRectOutline(rect, focused ? 2 : 1, border);
@@ -539,7 +668,7 @@ void GraphicsEngine::drawRoundedPanel(Rect rect, i32 radius, Color fill, Color b
     // Subtle top specular hairline for glass depth
     if (rect.w > radius * 2 + 12 && rect.h > 12) {
         fillRect(Rect{rect.x + radius + 4, rect.y + 1, rect.w - 2 * radius - 8, 1},
-                 Color{255, 255, 255, focused ? static_cast<u8>(55) : static_cast<u8>(24)});
+                 Color{255, 255, 255, focused ? static_cast<u8>(72) : static_cast<u8>(28)});
     }
     if (focused) {
         drawFocusGlow(rect, glowColor);
@@ -561,32 +690,115 @@ void GraphicsEngine::blitArgbImage(Rect dst, const u32* argbPixels, u32 srcW, u3
     i32 x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     if (!clipRectToBounds(dst, x0, y0, x1, y1)) return;
 
+    const u64 stepX = (static_cast<u64>(srcW) << 16) / static_cast<u32>(dst.w);
+    const u64 stepY = (static_cast<u64>(srcH) << 16) / static_cast<u32>(dst.h);
+    const u64 startFx = static_cast<u64>(x0 - dst.x) * stepX;
+
     for (i32 y = y0; y < y1; ++y) {
-        const u32 sy = static_cast<u32>((static_cast<u64>(y - dst.y) * srcH) / static_cast<u32>(dst.h));
+        u32 sy = static_cast<u32>((static_cast<u64>(y - dst.y) * stepY) >> 16);
+        if (sy >= srcH) sy = srcH - 1;
         const u32* srcRow = argbPixels + static_cast<std::size_t>(sy) * srcW;
         u32* dstRow = m_activeBuffer + static_cast<std::size_t>(y) * m_display.width;
+        u64 fx = startFx;
         for (i32 x = x0; x < x1; ++x) {
-            const u32 sx = static_cast<u32>((static_cast<u64>(x - dst.x) * srcW) / static_cast<u32>(dst.w));
+            u32 sx = static_cast<u32>(fx >> 16);
+            if (sx >= srcW) sx = srcW - 1;
+            fx += stepX;
+
             const u32 px = srcRow[sx];
-            const u8 a = static_cast<u8>((((px >> 24) & 0xFFu) * globalAlpha) / 255u);
+            const u8 srcA = static_cast<u8>((px >> 24) & 0xFFu);
+            if (srcA == 0) continue;
+            const u8 a = (globalAlpha == 255)
+                             ? srcA
+                             : static_cast<u8>((static_cast<u32>(srcA) * globalAlpha) / 255u);
             if (a == 0) continue;
-            const Color fg{
-                static_cast<u8>((px >> 16) & 0xFFu),
-                static_cast<u8>((px >> 8) & 0xFFu),
-                static_cast<u8>(px & 0xFFu),
-                a
-            };
             if (a == 255) {
-                dstRow[x] = fg.toXrgb();
+                dstRow[x] = px & 0x00FFFFFFu;
             } else {
+                const u32 invA = 255u - a;
                 const u32 bgPx = dstRow[x];
-                const Color bg{
-                    static_cast<u8>((bgPx >> 16) & 0xFFu),
-                    static_cast<u8>((bgPx >> 8) & 0xFFu),
-                    static_cast<u8>(bgPx & 0xFFu),
-                    255
-                };
-                dstRow[x] = blendXrgb(bg, fg).toXrgb();
+                const u32 r = (((px >> 16) & 0xFFu) * a + ((bgPx >> 16) & 0xFFu) * invA) / 255u;
+                const u32 g = (((px >> 8) & 0xFFu) * a + ((bgPx >> 8) & 0xFFu) * invA) / 255u;
+                const u32 b = ((px & 0xFFu) * a + (bgPx & 0xFFu) * invA) / 255u;
+                dstRow[x] = (r << 16) | (g << 8) | b;
+            }
+        }
+    }
+}
+
+void GraphicsEngine::blitRoundedArgbImage(Rect dst, i32 radius, const u32* argbPixels,
+                                          u32 srcW, u32 srcH, u8 globalAlpha) noexcept {
+    if (!m_activeBuffer || !argbPixels || srcW == 0 || srcH == 0 || globalAlpha == 0) return;
+    const i32 maxR = std::min(dst.w, dst.h) / 2;
+    const i32 r = std::max<i32>(0, std::min(radius, maxR));
+    if (r <= 1) {
+        blitArgbImage(dst, argbPixels, srcW, srcH, globalAlpha);
+        return;
+    }
+
+    i32 x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    if (!clipRectToBounds(dst, x0, y0, x1, y1)) return;
+
+    const u64 stepX = (static_cast<u64>(srcW) << 16) / static_cast<u32>(dst.w);
+    const u64 stepY = (static_cast<u64>(srcH) << 16) / static_cast<u32>(dst.h);
+    const i32 rSq = r * r;
+
+    for (i32 y = y0; y < y1; ++y) {
+        const i32 localY = y - dst.y;
+        i32 inset = 0;
+        if (localY < r) {
+            const i32 yDist = r - localY;
+            for (i32 dx = 0; dx < r; ++dx) {
+                const i32 xDist = r - dx;
+                if (xDist * xDist + yDist * yDist <= rSq) {
+                    inset = dx;
+                    break;
+                }
+                if (dx + 1 == r) inset = r;
+            }
+        } else if (localY >= dst.h - r) {
+            const i32 yDist = localY - (dst.h - 1 - r);
+            for (i32 dx = 0; dx < r; ++dx) {
+                const i32 xDist = r - dx;
+                if (xDist * xDist + yDist * yDist <= rSq) {
+                    inset = dx;
+                    break;
+                }
+                if (dx + 1 == r) inset = r;
+            }
+        }
+
+        const i32 rowX0 = std::max<i32>(x0, dst.x + inset);
+        const i32 rowX1 = std::min<i32>(x1, dst.x + dst.w - inset);
+        if (rowX0 >= rowX1) continue;
+
+        u32 sy = static_cast<u32>((static_cast<u64>(localY) * stepY) >> 16);
+        if (sy >= srcH) sy = srcH - 1;
+        const u32* srcRow = argbPixels + static_cast<std::size_t>(sy) * srcW;
+        u32* dstRow = m_activeBuffer + static_cast<std::size_t>(y) * m_display.width;
+        u64 fx = static_cast<u64>(rowX0 - dst.x) * stepX;
+
+        for (i32 x = rowX0; x < rowX1; ++x) {
+            u32 sx = static_cast<u32>(fx >> 16);
+            if (sx >= srcW) sx = srcW - 1;
+            fx += stepX;
+
+            const u32 px = srcRow[sx];
+            const u8 srcA = static_cast<u8>((px >> 24) & 0xFFu);
+            if (srcA == 0) continue;
+            const u8 a = (globalAlpha == 255)
+                             ? srcA
+                             : static_cast<u8>((static_cast<u32>(srcA) * globalAlpha) / 255u);
+            if (a == 0) continue;
+            if (a == 255) {
+                dstRow[x] = px & 0x00FFFFFFu;
+            } else {
+                const u32 invA = 255u - a;
+                const u32 bgPx = dstRow[x];
+                const u32 outR = (((px >> 16) & 0xFFu) * a + ((bgPx >> 16) & 0xFFu) * invA) / 255u;
+                const u32 outG = (((px >> 8) & 0xFFu) * a + ((bgPx >> 8) & 0xFFu) * invA) / 255u;
+                const u32 outB = ((px & 0xFFu) * a + (bgPx & 0xFFu) * invA) / 255u;
+                dstRow[x] = (outR << 16) | (outG << 8) | outB;
             }
         }
     }

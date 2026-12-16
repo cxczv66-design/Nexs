@@ -17,10 +17,10 @@ const rawRepoModules = import.meta.glob(
 
 const ECOSYSTEM_MODULES = [
   { num: '01', name: 'Home Dashboard', folder: 'modules/dashboard', milestone: 'Implemented (M2–M4)', caps: 'Core + UI + Store + PKG Center' },
-  { num: '02', name: 'NEXUS Store', folder: 'modules/store', milestone: 'Implemented (M3)', caps: 'Local Demo + Remote Catalog' },
-  { num: '03', name: 'Free Play', folder: 'modules/free_play', milestone: 'Implemented (M3)', caps: '6 Categories + Honest Exec State' },
-  { num: '04', name: 'Game Library & PARAM.SFO', folder: 'modules/game_library', milestone: 'Implemented (M2)', caps: 'HDD0 Read + USB' },
-  { num: '05', name: 'Download Manager', folder: 'source/network', milestone: 'Foundation Only (M3–M4)', caps: 'DownloadQueue + SHA-256 (.part)' },
+  { num: '02', name: 'NEXUS Store', folder: 'modules/store', milestone: 'Implemented (M3–M4+)', caps: '2,150+ Pack Merge, Wallpapers & Downloads' },
+  { num: '03', name: 'Free Play', folder: 'modules/free_play', milestone: 'Implemented (M3+)', caps: '2K Index + Honest Exec State' },
+  { num: '04', name: 'Game Library & PARAM.SFO', folder: 'modules/game_library', milestone: 'Implemented (M2+)', caps: '16,384 Titles, Multi-USB & JSON Merge' },
+  { num: '05', name: 'Download Manager', folder: 'source/network', milestone: 'Implemented (M4+)', caps: 'Multi-Lane Queue, HTTP 206 Auto-Resume & .part Persist' },
   { num: '06', name: 'PKG Center & Install Manager', folder: 'modules/pkg_center', milestone: 'Implemented (M4)', caps: 'USB/HDD Scan, SHA-256 & XMB Stage' },
   { num: '07', name: 'Disc Manager', folder: 'modules/disc_manager', milestone: 'Planned (M4+)', caps: 'BDVD Read + HDD0' },
   { num: '08', name: 'File Manager', folder: 'modules/file_manager', milestone: 'Planned (M4+)', caps: 'HDD0 + USB' },
@@ -42,7 +42,7 @@ const COMPAT_ROWS = [
   { feature: 'PKG Center XMB Staging (/dev_hdd0/packages + Confirm + History)', cfw: 'Supported', hen: 'RequiresHenActivation', status: 'Implemented in M4' },
   { feature: 'Direct Silent In-App PKG Install (Ps3UserlandPkgBackend)', cfw: 'Unsupported (No Public API)', hen: 'Unsupported', status: 'Honest NotImplemented (M4)' },
   { feature: 'PSL1GHT RSX / Scissor / Rounded UI (1080p & 720p)', cfw: 'Supported', hen: 'Supported', status: 'Implemented in M2' },
-  { feature: 'NetworkEngine & DownloadQueue (.part Staging, 206 Resume, SHA-256)', cfw: 'Supported (libcurl TLS)', hen: 'Supported (libcurl TLS)', status: 'Implemented in M3' },
+  { feature: 'NetworkEngine & DownloadQueue (.part Staging, 206 Auto-Resume, Queue TSV)', cfw: 'Supported (libcurl TLS)', hen: 'Supported (libcurl TLS)', status: 'Implemented in M3–M4+ (In-App Background & Persist)' },
   { feature: '/dev_flash Write Protection Guard', cfw: 'Enforced Blocked', hen: 'Enforced Blocked', status: 'Enforced in M1–M4' },
   { feature: 'CELL / RSX Temp & Fan Sensors (LV2 / Cobra Syscall 8)', cfw: 'RequiresCfw (Unused)', hen: 'Unsupported', status: 'Not Queried (Honest Notice)' },
 ];
@@ -186,17 +186,18 @@ export default function App() {
                 <span aria-hidden="true">·</span>
                 <span>CFW &amp; HEN</span>
                 <span aria-hidden="true">·</span>
-                <span>Milestone 04 — Native PKG Center, Dual CFW/HEN &amp; Release Pipeline</span>
+                <span>NEXUS ULTIMATE — RSX/GCM UI, DualShock 3 &amp; Milestone 04 PKG Center</span>
               </div>
               <h1 className="font-display max-w-3xl text-3xl font-bold tracking-tight text-slate-100 sm:text-4xl [text-wrap:balance]">
-                Native PlayStation 3 Homebrew Repository &amp; Milestone 04 Explorer
+                NEXUS ULTIMATE — Native PS3 Homebrew Repository &amp; Explorer
               </h1>
               <p className="max-w-3xl text-base leading-relaxed text-slate-300">
                 NEXUS is a native PowerPC64 PlayStation 3 application implemented in C and C++17 under{' '}
-                <code className="text-sky-300">/NEXUS/</code>. Milestone 04 delivers the native{' '}
-                <code className="text-sky-300">PKG Center</code> (0x7FPKG parser, USB/HDD scanner, SHA-256 verification, XMB staging, and persistent history), multi-signal{' '}
-                <code className="text-sky-300">CFW / PS3HEN</code> compatibility matrix, and the{' '}
-                <code className="text-sky-300">NEXUS.pkg</code> release packaging pipeline.
+                <code className="text-sky-300">/NEXUS/</code>. <strong className="text-sky-300">NEXUS ULTIMATE</strong>{' '}
+                fuses LiftOff Hero &amp; Portrait Shelf, Vault categorized rail &amp; dense neon cards, OmniDash
+                cover-reactive ambient glow &amp; DualShock 3 motion, and multiMAN Coverflow &amp; storage telemetry on
+                RSX/GCM alongside the native <code className="text-sky-300">PKG Center</code> and{' '}
+                <code className="text-sky-300">NEXUS.pkg</code> release pipeline.
               </p>
               <div className="pt-1">
                 <button
@@ -224,7 +225,7 @@ export default function App() {
               <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-5">
                 <div className="text-xs text-slate-400">Host C++17 Unit Tests</div>
                 <div className="mt-2 font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
-                  227 / 227
+                  275 / 275
                 </div>
                 <div className="mt-1 text-xs text-slate-500">
                   Compiled with <span className="whitespace-nowrap">g++ -Werror</span>
@@ -278,14 +279,19 @@ export default function App() {
                     desc: 'NPDRM-free NEXUS0001 packaging via config/sfo.xml, release/PARAM.SFO, ICON0.PNG, and SHA256SUMS.txt.',
                   },
                   {
-                    title: 'Store, Free Play & Dashboard',
+                    title: 'NEXUS ULTIMATE RSX Dashboard',
                     file: 'modules/dashboard/dashboard_module.cpp',
-                    desc: 'Integrated PKG Center Browser/Details/History views, confirmation modals, and Arabic RTL layout.',
+                    desc: 'XDR-cached cinematic backdrop, LiftOff Hero + Portrait Shelf, Vault categorized rail, [R3] Coverflow & Arabic RTL.',
                   },
                   {
-                    title: 'USB Guide & 227 Unit Tests',
+                    title: 'Massive Library & JSON Merger',
+                    file: 'modules/game_library/game_library.cpp',
+                    desc: 'O(1) Title ID/path indexing up to 16,384 titles across HDD0 + USB000..003, 8 MiB TSV cache, and JSON catalog merging.',
+                  },
+                  {
+                    title: 'USB Guide & 275 Unit Tests',
                     file: 'docs/USB_INSTALLATION_GUIDE.md',
-                    desc: 'FAT32 MBR USB guide for CFW + PS3HEN consoles and 227 passing host C++17 unit tests.',
+                    desc: 'FAT32 MBR USB guide for CFW + PS3HEN consoles and 275 passing host C++17 unit tests.',
                   },
                 ].map((item) => (
                   <button
@@ -494,7 +500,7 @@ cd NEXUS
                     Generated and verified real binary <code className="text-sky-300">release/PARAM.SFO</code>,{' '}
                     <code className="text-sky-300">release/ICON0.PNG</code>, <code className="text-sky-300">config/sfo.xml</code>,{' '}
                     <code className="text-sky-300">release/SHA256SUMS.txt</code>, and{' '}
-                    <strong>227 / 227</strong> host C++17 unit tests under <code className="text-sky-300">-Werror</code>.
+                    <strong>275 / 275</strong> host C++17 unit tests under <code className="text-sky-300">-Werror</code>.
                   </li>
                   <li>
                     Direct silent in-app PKG install reports <code className="text-sky-300">NotImplemented</code> in PSL1GHT userland; XMB{' '}

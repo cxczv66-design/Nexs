@@ -897,7 +897,7 @@ void testGraphicsAndCoreEngineM2() {
           "R1 navigation reaches My Games section");
     engine.renderFrame();
 
-    // Verify Store & Free Play are implemented in M3, while Downloads remains In Development
+    // Verify Store, Free Play, and Downloads are implemented, while DiscCenter remains In Development
     for (int i = 0; i < 2; ++i) {
         engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::L1), 128, 128, 1.0f / 60.0f);
         engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
@@ -905,23 +905,24 @@ void testGraphicsAndCoreEngineM2() {
     check(engine.dashboard().activeSection() == nexus::DashboardSection::Store &&
           nexus::DashboardModule::isSectionImplemented(nexus::DashboardSection::Store) &&
           nexus::DashboardModule::isSectionImplemented(nexus::DashboardSection::FreePlay) &&
-          !nexus::DashboardModule::isSectionImplemented(nexus::DashboardSection::Downloads),
-          "Store and Free Play are implemented in M3 while Downloads remains honestly In Development");
+          nexus::DashboardModule::isSectionImplemented(nexus::DashboardSection::Downloads) &&
+          !nexus::DashboardModule::isSectionImplemented(nexus::DashboardSection::DiscCenter),
+          "Store, Free Play, and Downloads are implemented while DiscCenter remains honestly In Development");
 
-    // Verify planned section (Downloads via R1 x3 from Store) refuses FocusZone::Content entry honestly
-    for (int i = 0; i < 3; ++i) {
+    // Verify planned section (DiscCenter via R1 x5 from Store) refuses FocusZone::Content entry honestly
+    for (int i = 0; i < 5; ++i) {
         engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::R1), 128, 128, 1.0f / 60.0f);
         engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
     }
-    check(engine.dashboard().activeSection() == nexus::DashboardSection::Downloads,
-          "R1 x3 from Store reaches Downloads section");
+    check(engine.dashboard().activeSection() == nexus::DashboardSection::DiscCenter,
+          "R1 x5 from Store reaches DiscCenter section");
     engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Cross), 128, 128, 1.0f / 60.0f);
     check(engine.dashboard().focusZone() == nexus::FocusZone::Rail,
-          "In-Development Downloads view stays safely in Rail focus");
+          "In-Development DiscCenter view stays safely in Rail focus");
     engine.renderFrame();
 
-    // Navigate to Settings via L1 wrap-around (Downloads -> MyGames -> FreePlay -> Store -> Home -> Settings = 5x L1)
-    for (int i = 0; i < 5; ++i) {
+    // Navigate to Settings via L1 wrap-around (DiscCenter 6 -> ... -> Home 0 -> Settings 9 = 7x L1)
+    for (int i = 0; i < 7; ++i) {
         engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
         engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::L1), 128, 128, 1.0f / 60.0f);
     }
@@ -951,13 +952,13 @@ void testGraphicsAndCoreEngineM2() {
     engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Circle), 128, 128, 1.0f / 60.0f);
 
     // M02.1 Regression: FocusZone::Content -> R1 onto unimplemented section must snap back to FocusZone::Rail
-    engine.mutableDashboard().setSection(nexus::DashboardSection::MyGames);
+    engine.mutableDashboard().setSection(nexus::DashboardSection::PkgCenter);
     engine.mutableDashboard().setFocusZone(nexus::FocusZone::Content);
     engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
     engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::R1), 128, 128, 1.0f / 60.0f);
-    check(engine.dashboard().activeSection() == nexus::DashboardSection::Downloads &&
+    check(engine.dashboard().activeSection() == nexus::DashboardSection::DiscCenter &&
           engine.dashboard().focusZone() == nexus::FocusZone::Rail,
-          "M02.1: R1 from Content into unimplemented Downloads resets focus to Rail (no focus trap)");
+          "M02.1: R1 from Content into unimplemented DiscCenter resets focus to Rail (no focus trap)");
 
     // Render all core views in RTL and LTR cleanly (Home, SystemCenter, Settings, InDev)
     engine.mutableDashboard().setSection(nexus::DashboardSection::Home);
@@ -1843,10 +1844,424 @@ void testCoreEnginePkgCenterFlow() {
     check(true, "M04: CoreEngine PKG Center + System Center capability matrix shutdown cleanly");
 }
 
+void testNexusUltimateRsxAndUi() {
+    // 1. GraphicsEngine backdrop caching, horizontal gradient, drop shadow & rounded blitting
+    nexus::GraphicsEngine gfx;
+    check(gfx.init(nexus::PreferredVideoMode::Mode720p).ok(),
+          "ULTIMATE: GraphicsEngine initializes 720p for cinematic backdrop & rounded UI tests");
+    check(!gfx.hasBackdropCache(),
+          "ULTIMATE: Backdrop cache starts invalidated before first frame");
+
+    gfx.beginFrame();
+    gfx.clearCinematicBackdrop(nexus::Color{5, 8, 20, 255}, nexus::Color{14, 15, 36, 255},
+                               nexus::Color{0, 212, 255, 255}, nexus::Color{139, 92, 246, 255},
+                               nexus::Color{0, 212, 255, 180}, true);
+    check(gfx.hasBackdropCache(),
+          "ULTIMATE: clearCinematicBackdrop populates XDR backdrop cache");
+
+    // Reusing identical backdrop parameters should preserve cache cleanly
+    gfx.clearCinematicBackdrop(nexus::Color{5, 8, 20, 255}, nexus::Color{14, 15, 36, 255},
+                               nexus::Color{0, 212, 255, 255}, nexus::Color{139, 92, 246, 255},
+                               nexus::Color{0, 212, 255, 180}, true);
+    check(gfx.hasBackdropCache(),
+          "ULTIMATE: Identical cinematic backdrop key reuses cached frame");
+
+    // Test gradient, drop shadow, and rounded procedural cover blitting (including clipped bounds)
+    gfx.fillHorizontalGradientRect(nexus::Rect{40, 40, 260, 44},
+                                   nexus::Color{0, 212, 255, 255},
+                                   nexus::Color{139, 92, 246, 255});
+    gfx.drawDropShadow(nexus::Rect{80, 110, 140, 180}, 14, 12, 95);
+    const nexus::ImageData cover = nexus::ImageLoader::generateFallbackCover(
+        "BLUS30001", nexus::Color{0, 212, 255, 255}, nexus::Color{139, 92, 246, 255}, 128, 168);
+    gfx.blitRoundedArgbImage(nexus::Rect{80, 110, 140, 180}, 14, cover.pixels.data(),
+                             cover.width, cover.height, 255);
+    // Clipped/negative off-screen rect safety check
+    gfx.blitRoundedArgbImage(nexus::Rect{-30, -20, 100, 120}, 12, cover.pixels.data(),
+                             cover.width, cover.height, 200);
+    gfx.endFrameAndFlip();
+    check(gfx.activePixels() != nullptr,
+          "ULTIMATE: Horizontal gradient, drop shadow, and rounded ARGB cover blitting execute safely");
+
+    // 2. UiRenderer::smoothApproach, PS button pills, CTA pill, and Toast banner
+    const float instant = nexus::UiRenderer::smoothApproach(1.0f, 5.0f, 0.016f, 12.0f, 0);
+    const float stepped1 = nexus::UiRenderer::smoothApproach(0.0f, 10.0f, 0.05f, 10.0f, 75);
+    const float stepped2 = nexus::UiRenderer::smoothApproach(stepped1, 10.0f, 0.05f, 10.0f, 75);
+    check(instant == 5.0f && stepped1 > 0.0f && stepped2 > stepped1 && stepped2 < 10.0f,
+          "ULTIMATE: UiRenderer::smoothApproach snaps at 0% animation and converges monotonically");
+
+    nexus::StorageEngine storage;
+    storage.init("NEXUS0001");
+    nexus::FontEngine font;
+    font.init(storage, "assets/fonts/missing_latin.ttf", "assets/fonts/missing_arabic.ttf");
+    nexus::UiRenderer ui;
+    gfx.beginFrame();
+    ui.drawPsButtonPill(gfx, font, nexus::Rect{40, 650, 26, 26}, "X",
+                        nexus::Color{0, 212, 255, 255}, nexus::Color{14, 18, 36, 230});
+    ui.drawCtaPill(gfx, font, nexus::Rect{360, 260, 210, 42}, "Open Collection",
+                   nexus::Color{0, 212, 255, 255}, nexus::Color{139, 92, 246, 255}, true, false);
+    ui.drawToastBanner(gfx, font, nexus::Rect{440, 18, 400, 38}, "Theme preset updated",
+                       nexus::IconId::Settings, nexus::Color{0, 212, 255, 255},
+                       nexus::Color{139, 92, 246, 255}, false);
+    gfx.endFrameAndFlip();
+    font.shutdown();
+    gfx.shutdown();
+    check(true, "ULTIMATE: PS button pill, CTA gradient pill, and floating toast banner render cleanly");
+
+    // 3. CoreEngine + DashboardModule Home Portrait Shelf, R3 Coverflow & Toast Update
+    ::mkdir("build", 0755);
+    ::mkdir("build/test_ult_games", 0755);
+    ::mkdir("build/test_ult_games/GAMES", 0755);
+    ::mkdir("build/test_ult_games/GAMES/BLUS30001_Hero", 0755);
+    ::mkdir("build/test_ult_games/GAMES/BLUS30001_Hero/PS3_GAME", 0755);
+    ::mkdir("build/test_ult_games/GAMES/BLES01234_Solaris", 0755);
+    ::mkdir("build/test_ult_games/GAMES/BLES01234_Solaris/PS3_GAME", 0755);
+    const auto ultSfo1 = buildSyntheticParamSfo("Midnight Horizon", "BLUS30001");
+    const auto ultSfo2 = buildSyntheticParamSfo("Solaris Chronicles", "BLES01234");
+    writeBinaryFile("build/test_ult_games/GAMES/BLUS30001_Hero/PS3_GAME/PARAM.SFO", ultSfo1.data(), ultSfo1.size());
+    writeBinaryFile("build/test_ult_games/GAMES/BLES01234_Solaris/PS3_GAME/PARAM.SFO", ultSfo2.data(), ultSfo2.size());
+
+    nexus::CoreEngine engine;
+    check(engine.init().ok(), "ULTIMATE: CoreEngine initializes cleanly for dashboard flow checks");
+    engine.mutableLibrary().setScanRoots({"build/test_ult_games/GAMES"});
+    engine.mutableLibrary().beginScan();
+    for (int s = 0; s < 10 && engine.mutableLibrary().stepScan(4); ++s) {}
+    check(engine.library().games().size() == 2,
+          "ULTIMATE: GameLibrary loads 2 real PARAM.SFO titles for shelf and Coverflow checks");
+
+    // Enter Home Content -> Down enters Portrait Cover Shelf -> Right selects item 1 -> Cross marks played & opens MyGames
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Cross), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    check(engine.dashboard().focusZone() == nexus::FocusZone::Content &&
+              !engine.dashboard().homeShelfFocused(),
+          "ULTIMATE: Cross enters Home Quick-Launch dock before entering Cover Shelf");
+
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Down), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Right), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    check(engine.dashboard().homeShelfFocused() && engine.dashboard().homeShelfIndex() == 1,
+          "ULTIMATE: Down enters Home Portrait Cover Shelf and Right scrolls shelf index");
+    engine.renderFrame();
+
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Cross), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    check(engine.dashboard().activeSection() == nexus::DashboardSection::MyGames &&
+              engine.dashboard().libraryCardIndex() == 1,
+          "ULTIMATE: Cross on Home Cover Shelf opens My Games focused on selected cover");
+
+    // R3 toggles Coverflow mode in My Games & renders both LTR and RTL cleanly
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::R3), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    check(engine.dashboard().isLibraryCoverflow() && engine.dashboard().hasActiveToast(),
+          "ULTIMATE: R3 toggles My Games Coverflow mode and triggers floating toast notification");
+    engine.renderFrame();
+
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Left), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    check(engine.dashboard().libraryCardIndex() == 0,
+          "ULTIMATE: Coverflow Left D-Pad navigates smoothly back to first cover");
+
+    // Square switches to Arabic RTL while in Coverflow and toast expires cleanly after update
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Square), 128, 128, 1.0f / 60.0f);
+    engine.renderFrame();
+    for (int f = 0; f < 180; ++f) {
+        engine.injectInputForTest(true, 0, 128, 128, 1.0f / 30.0f);
+    }
+    check(engine.localization().isRtl() && !engine.dashboard().hasActiveToast(),
+          "ULTIMATE: Coverflow renders in Arabic RTL and toast expires automatically after duration");
+
+    engine.shutdown();
+    std::remove("config/theme.cfg");
+    std::remove("config/nexus.cfg");
+    std::remove("config/user_prefs.tsv");
+    std::remove("build/test_ult_games/GAMES/BLUS30001_Hero/PS3_GAME/PARAM.SFO");
+    std::remove("build/test_ult_games/GAMES/BLES01234_Solaris/PS3_GAME/PARAM.SFO");
+}
+
+void testMassiveLibraryAndCatalogMerge() {
+    // 1. Ingest 2,500 JSON library titles + 50 intentional Title ID duplicates via GameLibrary::mergeManifestJson
+    std::string libJson = "{\"catalogName\":\"Mega Homebrew Pack\",\"items\":[";
+    for (int i = 0; i < 2550; ++i) {
+        if (i > 0) libJson += ",";
+        const int logicalIdx = (i < 2500) ? i : (i - 2500);
+        const char* prefix = (logicalIdx % 4 == 0) ? "NPUB" : (logicalIdx % 4 == 1) ? "NPEB" : (logicalIdx % 4 == 2) ? "NPJB" : "NPHB";
+        char buf[384];
+        const unsigned long long sizeBytes = static_cast<unsigned long long>(1024 + (logicalIdx % 500)) * 1024ULL * 1024ULL;
+        std::snprintf(buf, sizeof(buf),
+                      "{\"titleId\":\"%s%05d\",\"title\":\"MegaTitle_%04d\",\"sizeBytes\":%llu,\"locationLabel\":\"USB%03d Homebrew\"}",
+                      prefix, logicalIdx, logicalIdx, sizeBytes, logicalIdx % 4);
+        libJson += buf;
+    }
+    libJson += "]}";
+
+    nexus::GameLibrary lib;
+    nexus::ErrorLog log;
+    nexus::LibraryMergeSummary summary{};
+    check(lib.mergeManifestJson(libJson, "MegaPack_v1", summary, &log).ok(),
+          "MASSIVE: GameLibrary::mergeManifestJson ingests 2,550-entry JSON payload");
+    check(summary.addedCount == 2500 && summary.mergedCount == 50 && lib.games().size() == 2500,
+          "MASSIVE: O(1) Title ID deduplication yields exactly 2,500 unique titles and 50 merged overlaps");
+    check(lib.mergedSources().size() == 1 && lib.mergedSources()[0].sourceTag == "MegaPack_v1",
+          "MASSIVE: GameLibrary tracks merged source attribution ledger");
+
+    const auto usaMatches = lib.queryIndices(
+        nexus::LibraryFilterMode::All, nexus::GameRegion::Usa, "megatitle_00", nexus::LibrarySortMode::SizeDesc);
+    check(!usaMatches.empty() && usaMatches.size() >= 20,
+          "MASSIVE: Zero-allocation queryIndices filters 2,500 titles by region and lowercase search");
+    if (usaMatches.size() >= 2) {
+        check(lib.games()[usaMatches[0]].sizeBytes >= lib.games()[usaMatches[1]].sizeBytes,
+              "MASSIVE: queryIndices SizeDesc sort orders massive library accurately");
+    }
+
+    // 2. 8 MiB TSV cache save + reload round-trip preserving 2,500 merged titles and catalogTag
+    ::mkdir("build", 0755);
+    nexus::StorageEngine storage;
+    storage.init("NEXUS0001");
+    const char* cachePath = "build/test_massive_cache.tsv";
+    check(lib.saveCache(storage, cachePath, &log).ok(),
+          "MASSIVE: saveCache writes 2,500-title TSV cache atomically");
+
+    nexus::GameLibrary reloaded;
+    check(reloaded.loadCache(storage, cachePath, &log).ok(),
+          "MASSIVE: loadCache restores 2,500-title TSV cache within 8 MiB limit");
+    check(reloaded.games().size() == 2500 && reloaded.games()[0].catalogTag == "MegaPack_v1",
+          "MASSIVE: Reloaded cache preserves all 2,500 entries and optional catalogTag column");
+
+    reloaded.clearMergedEntries();
+    check(reloaded.games().empty() && reloaded.mergedSources().empty(),
+          "MASSIVE: clearMergedEntries removes merged catalog titles cleanly");
+
+    nexus::LibraryMergeSummary badSum{};
+    check(!lib.mergeManifestJson("{\"broken\":true}", "BadFeed", badSum, &log).ok(),
+          "MASSIVE: mergeManifestJson rejects manifest missing items[] / games[] cleanly");
+
+    // 3. StoreModule::mergeFromJson merges 200 catalog entries beyond legacy 64-item limit
+    std::string storeJson = "{\"catalogName\":\"Mega Store Feed\",\"sourceLabel\":\"Community Feed\",\"items\":[";
+    for (int i = 0; i < 200; ++i) {
+        if (i > 0) storeJson += ",";
+        char buf[384];
+        std::snprintf(buf, sizeof(buf),
+                      "{\"id\":\"MEGA_STORE_%03d\",\"title\":\"StorePack_%03d\",\"subtitle\":\"Utility %03d\","
+                      "\"category\":\"Homebrew\",\"contentType\":\"homebrew_app\",\"version\":\"1.0.%d\","
+                      "\"compatibility\":\"CFW / HEN\",\"sizeBytes\":%d,\"license\":\"MIT\"}",
+                      i, i, i, i % 10, 524288 + i * 1024);
+        storeJson += buf;
+    }
+    storeJson += "]}";
+
+    nexus::StoreModule store;
+    check(store.loadLocalDemo(storage, &log).ok(), "MASSIVE: StoreModule loads bundled demo base");
+    const std::size_t baseCount = store.items().size();
+    nexus::CatalogSourceSummary storeSum{};
+    check(store.mergeFromJson(storeJson, nexus::CatalogOrigin::LocalDemonstration, "Mega Store Feed", storeSum, &log).ok(),
+          "MASSIVE: StoreModule::mergeFromJson merges 200 items in a single batch");
+    check(storeSum.addedCount == 200 && store.items().size() == baseCount + 200,
+          "MASSIVE: StoreModule holds 200+ items cleanly beyond old 64-item cap");
+
+    // Re-merging identical Store IDs must update in O(1) without growing item count
+    nexus::CatalogSourceSummary storeDup{};
+    check(store.mergeFromJson(storeJson, nexus::CatalogOrigin::LocalDemonstration, "Mega Store Feed", storeDup, &log).ok(),
+          "MASSIVE: Re-merging Store JSON updates in O(1) without errors");
+    check(storeDup.addedCount == 0 && storeDup.updatedCount == 200 && store.items().size() == baseCount + 200,
+          "MASSIVE: StoreModule O(1) ID deduplication adds 0 duplicates on re-merge");
+
+    // 4. CoreEngine + DashboardModule 120-title Coverflow 25-item fast jump & renderFrame check
+    std::string dashJson = "{\"catalogName\":\"Coverflow Stress\",\"items\":[";
+    for (int i = 0; i < 120; ++i) {
+        if (i > 0) dashJson += ",";
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "{\"titleId\":\"HBUS%05d\",\"title\":\"CoverflowItem_%03d\",\"sizeBytes\":2147483648}",
+                      i, i);
+        dashJson += buf;
+    }
+    dashJson += "]}";
+
+    nexus::CoreEngine engine;
+    check(engine.init().ok(), "MASSIVE: CoreEngine initializes for 120-title Coverflow jump check");
+    nexus::LibraryMergeSummary dashSum{};
+    check(engine.mutableLibrary().mergeManifestJson(dashJson, "CoverflowPack", dashSum).ok(),
+          "MASSIVE: CoreEngine merges 120 titles directly into live GameLibrary");
+    engine.renderFrame();
+
+    // Navigate rail to MyGames (Home -> Store -> FreePlay -> MyGames = 3x Down), enter Content, toggle R3 Coverflow, press Down to jump +25
+    for (int i = 0; i < 3; ++i) {
+        engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Down), 128, 128, 1.0f / 60.0f);
+        engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    }
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Cross), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::R3), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Down), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    engine.renderFrame();
+
+    check(engine.dashboard().activeSection() == nexus::DashboardSection::MyGames &&
+              engine.dashboard().isLibraryCoverflow() &&
+              engine.dashboard().libraryCardIndex() == 25,
+          "MASSIVE: Coverflow Down D-Pad jumps +25 covers when library exceeds 50 titles");
+
+    engine.shutdown();
+    std::remove(cachePath);
+    std::remove("config/theme.cfg");
+    std::remove("config/nexus.cfg");
+    std::remove("config/user_prefs.tsv");
+}
+
+void testDownloadManagerAndStoreThemePacks() {
+    nexus::ErrorLog log;
+    nexus::StorageEngine storage;
+    storage.init("NEXUS0001", &log);
+
+    // 1. Capacity >= 64, pause/resume/retry, disconnect auto-pause + reconnect HTTP 206 auto-resume
+    const std::string payload = "NEXUS-FULL-STORE-DOWNLOAD-RESUME-206-PAYLOAD";
+    const std::string sha = nexus::Sha256::digestHexString(payload);
+
+    nexus::MockNetworkTransport mock;
+    mock.setLinkReady(true);
+    mock.setHttpsSupported(true);
+    mock.addRoute(nexus::MockRouteResponse{"https://store.example.org/app.pkg", 200, payload, true, false, 0, 0, nexus::ErrorCode::Ok, "", 0, false});
+
+    nexus::NetworkEngine net;
+    check(net.init(nexus::NetworkConfig{}, &log, &mock).ok(),
+          "DL: NetworkEngine initializes with MockNetworkTransport for background download test");
+
+    nexus::DownloadQueue q;
+    check(nexus::DownloadQueue::kMaxJobs == 64,
+          "DL: DownloadQueue capacity raised to 64 concurrent/queued slots");
+
+    // Pre-write 10-byte .part staging file to verify partial resume + pause/resume + persistence
+    const std::string dest1 = "build/test_bg_resume.pkg";
+    const std::string part1 = dest1 + ".part";
+    std::remove(dest1.c_str());
+    std::remove(part1.c_str());
+    {
+        std::FILE* fp = std::fopen(part1.c_str(), "wb");
+        std::fwrite(payload.data(), 1, 10, fp);
+        std::fclose(fp);
+    }
+
+    nexus::u32 j1 = 0;
+    check(q.enqueue("Homebrew App", "https://store.example.org/app.pkg", dest1,
+                    payload.size(), sha, j1, &log, "Apps").ok(),
+          "DL: Enqueued job reads pre-existing .part bytes on enqueue");
+    check(q.findJob(j1) && q.findJob(j1)->downloadedBytes == 10 &&
+              q.findJob(j1)->categoryTag == "Apps",
+          "DL: Enqueued job preserves categoryTag and 10B .part offset");
+
+    // Simulate network drop BEFORE background tick -> job pauses with interruptedByDisconnect=true & keeps .part
+    mock.setLinkReady(false);
+    check(q.stepBackgroundDownloads(net, &log) &&
+              q.findJob(j1)->state == nexus::DownloadState::Paused &&
+              q.findJob(j1)->interruptedByDisconnect,
+          "DL: Network disconnect automatically pauses queued download and marks interruptedByDisconnect");
+
+    // Persist queue to disk & reload into fresh DownloadQueue (simulating game/app restart)
+    const char* qPath = "build/test_dl_queue.tsv";
+    std::remove(qPath);
+    check(q.saveQueue(storage, qPath, &log).ok(),
+          "DL: saveQueue writes NEXUS_DL_QUEUE_V1 TSV state atomically");
+
+    nexus::DownloadQueue reloaded;
+    check(reloaded.loadQueue(storage, qPath, &log).ok() &&
+              reloaded.jobs().size() == 1 &&
+              reloaded.jobs()[0].jobId == j1 &&
+              reloaded.jobs()[0].interruptedByDisconnect &&
+              reloaded.jobs()[0].downloadedBytes == 10,
+          "DL: loadQueue restores paused download, .part byte count (10B), and reconnect flag");
+
+    // Pause / Resume / Retry manual checks
+    check(reloaded.pauseJob(j1, &net, &log).ok() && !reloaded.findJob(j1)->interruptedByDisconnect &&
+              reloaded.resumeJob(j1, &log).ok() && reloaded.findJob(j1)->state == nexus::DownloadState::Queued,
+          "DL: Manual pauseJob and resumeJob transition cleanly while preserving .part");
+
+    // Re-trigger disconnect flag then bring network back ONLINE and let background ticker finish via HTTP 206
+    mock.setLinkReady(false);
+    reloaded.stepBackgroundDownloads(net, &log);
+    mock.setLinkReady(true);
+    for (int i = 0; i < 50; ++i) {
+        reloaded.stepBackgroundDownloads(net, &log);
+        if (reloaded.findJob(j1)->state == nexus::DownloadState::Completed) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(reloaded.findJob(j1)->state == nexus::DownloadState::Completed &&
+              reloaded.findJob(j1)->resumedFromPartial &&
+              reloaded.findJob(j1)->progressPercent() == 100,
+          "DL: Reconnect auto-resumes via HTTP 206, verifies SHA-256, and completes background download");
+
+    std::remove(dest1.c_str());
+    std::remove(part1.c_str());
+    std::remove(qPath);
+    net.shutdown();
+
+    // 2. CoreEngine Downloads section UI + Store ThemePack apply
+    nexus::MockNetworkTransport coreMock;
+    coreMock.setLinkReady(true);
+    coreMock.setHttpsSupported(true);
+    coreMock.addRoute(nexus::MockRouteResponse{"https://store.example.org/core.pkg", 200, payload, true, false, 0, 0, nexus::ErrorCode::Ok, "", 0, false});
+
+    nexus::CoreEngine engine;
+    check(engine.init(&coreMock).ok(), "DL: CoreEngine initializes with injected transport");
+
+    // Enqueue a job directly & step CoreEngine background loop
+    nexus::u32 coreJobId = 0;
+    const std::string coreDest = "build/test_core_bg.pkg";
+    std::remove(coreDest.c_str());
+    std::remove((coreDest + ".part").c_str());
+    check(engine.mutableDownloads().enqueue("Core BG App", "https://store.example.org/core.pkg",
+                                            coreDest, payload.size(), sha, coreJobId, nullptr, "Homebrew").ok(),
+          "DL: CoreEngine queues background download while user stays on Home");
+    for (int i = 0; i < 50; ++i) {
+        engine.stepFrame(1.0f / 60.0f);
+        const nexus::DownloadJob* cj = engine.downloads().findJob(coreJobId);
+        if (cj && cj->state == nexus::DownloadState::Completed) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(engine.downloads().findJob(coreJobId) &&
+              engine.downloads().findJob(coreJobId)->state == nexus::DownloadState::Completed,
+          "DL: CoreEngine::stepFrame completes background download automatically while browsing dashboard");
+
+    // Navigate to Downloads section and enter Content focus, render, and clear finished with Select
+    engine.mutableDashboard().setSection(nexus::DashboardSection::Downloads);
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Cross), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    check(engine.dashboard().focusZone() == nexus::FocusZone::Content,
+          "DL: Implemented Downloads section enters FocusZone::Content via Cross");
+    engine.renderFrame();
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Select), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    check(engine.downloads().jobs().empty(),
+          "DL: Select inside Downloads section clears finished jobs cleanly");
+
+    // Verify Store ThemePack applies custom wallpaper/accent colors inside CoreEngine
+    engine.mutableDashboard().setSection(nexus::DashboardSection::Store);
+    engine.mutableDashboard().setFocusZone(nexus::FocusZone::Content);
+    // Filter Store to Themes (L2 x3 from All: All -> Homebrew -> Utilities -> Themes)
+    for (int i = 0; i < 3; ++i) {
+        engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::L2), 128, 128, 1.0f / 60.0f);
+        engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    }
+    // Open ThemePack detail modal (Cross) and apply it (Cross on local demo theme pack)
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Cross), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, static_cast<nexus::u32>(nexus::PadButton::Cross), 128, 128, 1.0f / 60.0f);
+    engine.injectInputForTest(true, 0, 128, 128, 1.0f / 60.0f);
+    check(engine.theme().config().preset == nexus::ThemePresetId::Custom,
+          "DL/STORE: Activating ThemePack in Store applies Custom neon colors live");
+
+    engine.shutdown();
+    std::remove(coreDest.c_str());
+    std::remove((coreDest + ".part").c_str());
+    std::remove("config/downloads_queue.tsv");
+    std::remove("config/theme.cfg");
+    std::remove("config/nexus.cfg");
+}
+
 } // namespace
 
 int main() {
-    std::printf("=== NEXUS Milestone 04 Host C++17 Verification Suite ===\n");
+    std::printf("=== NEXUS Milestone 04 + ULTIMATE Host C++17 Verification Suite ===\n");
     testErrorRingBuffer();
     testCompatibilityAndStorageGuards();
     testConfigRoundTrip();
@@ -1863,6 +2278,9 @@ int main() {
     testPkgParserAndReleaseParamSfo();
     testPkgCenterWorkflowAndGuards();
     testCoreEnginePkgCenterFlow();
+    testNexusUltimateRsxAndUi();
+    testMassiveLibraryAndCatalogMerge();
+    testDownloadManagerAndStoreThemePacks();
 
     if (g_failures == 0) {
         std::printf("ALL HOST TESTS PASSED.\n");

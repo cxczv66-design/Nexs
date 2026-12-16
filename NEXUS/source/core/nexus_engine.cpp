@@ -93,6 +93,10 @@ Result CoreEngine::init(INetworkTransport* customNetworkTransport) noexcept {
 #endif
 
     m_network.init(NetworkConfig{}, &m_errorLog, customNetworkTransport);
+    const std::string dlQueuePath = m_storage.resolveAppPath("config/downloads_queue.tsv");
+    if (m_storage.fileExists(dlQueuePath.c_str())) {
+        m_downloads.loadQueue(m_storage, dlQueuePath.c_str(), &m_errorLog);
+    }
     m_store.loadLocalDemo(m_storage, &m_errorLog);
     m_freePlay.loadLocalCatalog(m_storage, &m_errorLog);
     m_pkgCenter.configure(m_storage);
@@ -137,7 +141,12 @@ void CoreEngine::injectInputForTest(bool connected, u32 rawButtons,
     const u64 nowEpoch = static_cast<u64>(std::time(nullptr));
     const DashboardAction act = m_dashboard.handleInput(pad, ctx, nowEpoch);
     handleDashboardAction(act);
+    m_dashboard.update(dtSeconds, ctx);
     m_store.pollRemoteRefresh(m_network, &m_errorLog);
+    if (m_downloads.stepBackgroundDownloads(m_network, &m_errorLog)) {
+        const std::string dlQueuePath = m_storage.resolveAppPath("config/downloads_queue.tsv");
+        m_downloads.saveQueue(m_storage, dlQueuePath.c_str(), &m_errorLog);
+    }
     if (m_pkgCenter.isScanning()) {
         m_pkgCenter.stepScan(4, &m_errorLog);
     }
@@ -153,7 +162,7 @@ void CoreEngine::stepFrame(float dtSeconds) noexcept {
     if (!m_initialized) return;
 
     if (m_library.isScanning()) {
-        m_library.stepScan(4, &m_errorLog);
+        m_library.stepScan(16, &m_errorLog);
         if (!m_library.isScanning() && m_scanSavePending) {
             m_scanSavePending = false;
             const std::string cachePath = m_storage.resolveAppPath("config/library_cache.tsv");
@@ -170,6 +179,10 @@ void CoreEngine::stepFrame(float dtSeconds) noexcept {
 
     if (m_store.pollRemoteRefresh(m_network, &m_errorLog)) {
         m_systemCenter.refresh(m_compat, m_graphics.display(), m_network, &m_errorLog);
+    }
+    if (m_downloads.stepBackgroundDownloads(m_network, &m_errorLog)) {
+        const std::string dlQueuePath = m_storage.resolveAppPath("config/downloads_queue.tsv");
+        m_downloads.saveQueue(m_storage, dlQueuePath.c_str(), &m_errorLog);
     }
 
     m_textures.stepLazyLoads(1, &m_errorLog);
@@ -192,6 +205,7 @@ void CoreEngine::stepFrame(float dtSeconds) noexcept {
     const u64 nowEpoch = static_cast<u64>(std::time(nullptr));
     const DashboardAction act = m_dashboard.handleInput(pad, ctx, nowEpoch);
     handleDashboardAction(act);
+    m_dashboard.update(dtSeconds, ctx);
 
     ++m_frameCounter;
 }
@@ -245,8 +259,72 @@ void CoreEngine::handleDashboardAction(DashboardAction action) noexcept {
                 m_dashboard.storeCategory(), m_dashboard.storeSearchQuery());
             if (!items.empty() && m_dashboard.storeCardIndex() < items.size()) {
                 u32 jobId = 0;
-                m_store.queueDownloadForItem(items[m_dashboard.storeCardIndex()],
-                                             m_downloads, m_network, m_storage, jobId, &m_errorLog);
+                const Result qRes = m_store.queueDownloadForItem(
+                    items[m_dashboard.storeCardIndex()],
+                    m_downloads, m_network, m_storage, jobId, &m_errorLog);
+                if (qRes.ok()) {
+                    const std::string dlQueuePath = m_storage.resolveAppPath("config/downloads_queue.tsv");
+                    m_downloads.saveQueue(m_storage, dlQueuePath.c_str(), &m_errorLog);
+                }
+            }
+            break;
+        }
+        case DashboardAction::PauseOrResumeDownload: {
+            const auto& jobs = m_downloads.jobs();
+            if (!jobs.empty() && m_dashboard.downloadSelectedIndex() < jobs.size()) {
+                const DownloadJob& sel = jobs[m_dashboard.downloadSelectedIndex()];
+                if (sel.state == DownloadState::Downloading ||
+                    sel.state == DownloadState::Probing ||
+                    sel.state == DownloadState::Queued) {
+                    m_downloads.pauseJob(sel.jobId, &m_network, &m_errorLog);
+                } else if (sel.state == DownloadState::Paused || sel.state == DownloadState::Failed) {
+                    m_downloads.resumeJob(sel.jobId, &m_errorLog);
+                }
+                const std::string dlQueuePath = m_storage.resolveAppPath("config/downloads_queue.tsv");
+                m_downloads.saveQueue(m_storage, dlQueuePath.c_str(), &m_errorLog);
+            }
+            break;
+        }
+        case DashboardAction::RetrySelectedDownload: {
+            const auto& jobs = m_downloads.jobs();
+            if (!jobs.empty() && m_dashboard.downloadSelectedIndex() < jobs.size()) {
+                m_downloads.retryJob(jobs[m_dashboard.downloadSelectedIndex()].jobId, &m_errorLog);
+                const std::string dlQueuePath = m_storage.resolveAppPath("config/downloads_queue.tsv");
+                m_downloads.saveQueue(m_storage, dlQueuePath.c_str(), &m_errorLog);
+            }
+            break;
+        }
+        case DashboardAction::CancelSelectedDownload: {
+            const auto& jobs = m_downloads.jobs();
+            if (!jobs.empty() && m_dashboard.downloadSelectedIndex() < jobs.size()) {
+                m_downloads.cancelAndCleanup(jobs[m_dashboard.downloadSelectedIndex()].jobId, &m_errorLog);
+                const std::string dlQueuePath = m_storage.resolveAppPath("config/downloads_queue.tsv");
+                m_downloads.saveQueue(m_storage, dlQueuePath.c_str(), &m_errorLog);
+            }
+            break;
+        }
+        case DashboardAction::ClearFinishedDownloads: {
+            m_downloads.clearFinished();
+            const std::string dlQueuePath = m_storage.resolveAppPath("config/downloads_queue.tsv");
+            m_downloads.saveQueue(m_storage, dlQueuePath.c_str(), &m_errorLog);
+            break;
+        }
+        case DashboardAction::ApplyStoreThemePack: {
+            const std::vector<std::size_t> items = m_store.queryIndices(
+                m_dashboard.storeCategory(), m_dashboard.storeSearchQuery());
+            if (!items.empty() && m_dashboard.storeCardIndex() < items.size()) {
+                const StoreCatalogItem& it = m_store.items()[items[m_dashboard.storeCardIndex()]];
+                u32 hash = 2166136261u;
+                for (char c : it.id) {
+                    hash ^= static_cast<u32>(static_cast<u8>(c));
+                    hash *= 16777619u;
+                }
+                const Color pri = ThemeEngine::presetColorAt(hash % ThemeEngine::presetColorCount());
+                const Color sec = ThemeEngine::presetColorAt((hash + 3u) % ThemeEngine::presetColorCount());
+                m_theme.setCustomColors(pri, sec);
+                const std::string themePath = m_storage.resolveAppPath("config/theme.cfg");
+                m_theme.save(m_storage, themePath.c_str(), &m_errorLog);
+                m_dashboard.triggerToast(m_localization.get("store.wallpaper_applied"), IconId::Settings);
             }
             break;
         }
@@ -310,6 +388,7 @@ void CoreEngine::toggleLanguage() noexcept {
     m_config.mutableData().language = next;
     const std::string cfgPath = m_storage.resolveAppPath("config/nexus.cfg");
     m_config.save(m_storage, cfgPath.c_str(), &m_errorLog);
+    m_dashboard.triggerToast(m_localization.get("toast.lang_updated"), IconId::Network);
 }
 
 void CoreEngine::renderFrame() noexcept {
@@ -337,6 +416,11 @@ void CoreEngine::shutdown() noexcept {
 #if !defined(NEXUS_HOST_BUILD) && (defined(__lv2__) || defined(__PPU__))
     sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
 #endif
+
+    const std::string dlQueuePath = m_storage.resolveAppPath("config/downloads_queue.tsv");
+    if (!m_downloads.jobs().empty()) {
+        m_downloads.saveQueue(m_storage, dlQueuePath.c_str(), &m_errorLog);
+    }
 
     m_network.shutdown();
     m_textures.clear();

@@ -111,8 +111,8 @@ private:
 
 class CatalogJsonParser {
 public:
-    static constexpr std::size_t kMaxCatalogJsonBytes = 256u * 1024u;
-    static constexpr std::size_t kMaxCatalogItems = 64u;
+    static constexpr std::size_t kMaxCatalogJsonBytes = 4u * 1024u * 1024u;
+    static constexpr std::size_t kMaxCatalogItems = 4096u;
 
     static Result parseStoreCatalog(const std::string& jsonText,
                                     CatalogOrigin defaultOrigin,

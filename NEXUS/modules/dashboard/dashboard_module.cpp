@@ -71,6 +71,7 @@ bool DashboardModule::isSectionImplemented(DashboardSection sec) noexcept {
            sec == DashboardSection::Store ||
            sec == DashboardSection::FreePlay ||
            sec == DashboardSection::MyGames ||
+           sec == DashboardSection::Downloads ||
            sec == DashboardSection::PkgCenter ||
            sec == DashboardSection::SystemCenter ||
            sec == DashboardSection::Settings;
@@ -78,8 +79,9 @@ bool DashboardModule::isSectionImplemented(DashboardSection sec) noexcept {
 
 const char* DashboardModule::sectionTargetMilestone(DashboardSection sec) noexcept {
     switch (sec) {
-        case DashboardSection::PkgCenter:
         case DashboardSection::Downloads:
+            return "Milestone 04+";
+        case DashboardSection::PkgCenter:
         case DashboardSection::DiscCenter:
         case DashboardSection::FileManager:
             return "Milestone 04";
@@ -93,12 +95,15 @@ const char* DashboardModule::sectionTargetMilestone(DashboardSection sec) noexce
 
 void DashboardModule::setSection(DashboardSection section) noexcept {
     m_section = section;
+    m_homeShelfFocused = false;
+    m_homeShelfIndex = 0;
     m_librarySelectedIndex = 0;
     m_libraryScrollRow = 0;
     m_storeSelectedIndex = 0;
     m_storeDetailOpen = false;
     m_freePlaySelectedIndex = 0;
     m_freePlayDetailOpen = false;
+    m_downloadSelectedIndex = 0;
     m_pkgView = PkgCenterView::Browser;
     m_pkgSelectedIndex = 0;
     m_pkgHistoryScroll = 0;
@@ -113,6 +118,33 @@ void DashboardModule::setContextMenuOpen(bool open) noexcept {
     m_contextOpen = open;
     if (open) {
         m_contextIndex = 0;
+    }
+}
+
+void DashboardModule::triggerToast(const std::string& text, IconId icon,
+                                   float durationSeconds) noexcept {
+    m_toastText = text;
+    m_toastIcon = icon;
+    m_toastTimer = (durationSeconds > 0.2f) ? durationSeconds : 0.2f;
+}
+
+void DashboardModule::update(float dtSeconds, DashboardRuntimeContext& ctx) noexcept {
+    const u8 anim = ctx.theme.config().animationIntensity;
+    const float targetRail = static_cast<float>(static_cast<std::size_t>(m_section));
+    m_railAnimIndex = UiRenderer::smoothApproach(m_railAnimIndex, targetRail, dtSeconds, 14.0f, anim);
+    m_homeShelfAnimX = UiRenderer::smoothApproach(
+        m_homeShelfAnimX, static_cast<float>(m_homeShelfIndex), dtSeconds, 12.0f, anim);
+    m_coverflowAnimX = UiRenderer::smoothApproach(
+        m_coverflowAnimX, static_cast<float>(m_librarySelectedIndex), dtSeconds, 12.0f, anim);
+    m_coverElevation = UiRenderer::smoothApproach(
+        m_coverElevation, (m_focusZone == FocusZone::Content) ? 1.0f : 0.0f, dtSeconds, 10.0f, anim);
+
+    if (m_toastTimer > 0.0f) {
+        const float dt = (dtSeconds < 0.0f) ? 0.0f : ((dtSeconds > 0.1f) ? 0.1f : dtSeconds);
+        m_toastTimer -= dt;
+        if (m_toastTimer <= 0.0f) {
+            m_toastTimer = 0.0f;
+        }
     }
 }
 
@@ -140,10 +172,14 @@ DashboardAction DashboardModule::handleInput(const PadState& pad,
         } else if (pad.isPressed(PadButton::Cross)) {
             const std::size_t idx = m_contextIndex;
             m_contextOpen = false;
-            if (idx == 0) return DashboardAction::RescanLibrary;
+            if (idx == 0) {
+                triggerToast(ctx.localization.get("toast.scan_started"), IconId::Library);
+                return DashboardAction::RescanLibrary;
+            }
             if (idx == 1) return DashboardAction::SwitchLanguage;
             if (idx == 2) {
                 ctx.theme.cyclePreset(1);
+                triggerToast(ctx.localization.get("toast.theme_updated"), IconId::Settings);
                 return DashboardAction::SaveTheme;
             }
             if (idx == 3) {
@@ -202,11 +238,11 @@ DashboardAction DashboardModule::handleInput(const PadState& pad,
     }
 
     if (m_section == DashboardSection::Home) {
-        if (pad.isPressed(exitContentBtn) && m_homeActionIndex == 0) {
+        if (pad.isPressed(exitContentBtn) && !m_homeShelfFocused && m_homeActionIndex == 0) {
             m_focusZone = FocusZone::Rail;
             return DashboardAction::None;
         }
-        return handleHomeInput(pad, ctx);
+        return handleHomeInput(pad, ctx, currentEpochSeconds);
     }
     if (m_section == DashboardSection::Store) {
         return handleStoreInput(pad, ctx);
@@ -216,6 +252,9 @@ DashboardAction DashboardModule::handleInput(const PadState& pad,
     }
     if (m_section == DashboardSection::MyGames) {
         return handleLibraryInput(pad, ctx, currentEpochSeconds);
+    }
+    if (m_section == DashboardSection::Downloads) {
+        return handleDownloadsInput(pad, ctx);
     }
     if (m_section == DashboardSection::PkgCenter) {
         return handlePkgCenterInput(pad, ctx);
@@ -238,18 +277,61 @@ DashboardAction DashboardModule::handleInput(const PadState& pad,
 }
 
 DashboardAction DashboardModule::handleHomeInput(const PadState& pad,
-                                                 DashboardRuntimeContext& ctx) noexcept {
+                                                 DashboardRuntimeContext& ctx,
+                                                 u64 currentEpochSeconds) noexcept {
     const bool rtl = ctx.localization.isRtl();
     const PadButton nextBtn = rtl ? PadButton::Left : PadButton::Right;
     const PadButton prevBtn = rtl ? PadButton::Right : PadButton::Left;
 
-    if (pad.isNavTriggered(nextBtn)) {
+    const std::vector<std::size_t>& allGames = cachedHomeGames(ctx.library);
+
+    if (m_homeShelfFocused) {
+        if (allGames.empty()) {
+            m_homeShelfFocused = false;
+            return DashboardAction::None;
+        }
+        if (m_homeShelfIndex >= allGames.size()) {
+            m_homeShelfIndex = allGames.size() - 1;
+        }
+        if (pad.isNavTriggered(PadButton::Up)) {
+            m_homeShelfFocused = false;
+        } else if (pad.isNavTriggered(nextBtn)) {
+            if (m_homeShelfIndex + 1 < allGames.size()) {
+                ++m_homeShelfIndex;
+            }
+        } else if (pad.isNavTriggered(prevBtn)) {
+            if (m_homeShelfIndex == 0) {
+                m_homeShelfFocused = false;
+                m_focusZone = FocusZone::Rail;
+                return DashboardAction::None;
+            }
+            --m_homeShelfIndex;
+        } else if (pad.isPressed(PadButton::Cross)) {
+            const std::size_t chosenIdx = m_homeShelfIndex;
+            const LibraryGame& sel = ctx.library.games()[allGames[chosenIdx]];
+            ctx.library.markPlayed(sel.titleId, currentEpochSeconds);
+            setSection(DashboardSection::MyGames);
+            m_focusZone = FocusZone::Content;
+            m_librarySelectedIndex = chosenIdx;
+            m_coverflowAnimX = static_cast<float>(chosenIdx);
+            return DashboardAction::MarkPlayedSelected;
+        }
+        return DashboardAction::None;
+    }
+
+    if (pad.isNavTriggered(PadButton::Down) && !allGames.empty()) {
+        m_homeShelfFocused = true;
+        if (m_homeShelfIndex >= allGames.size()) {
+            m_homeShelfIndex = 0;
+        }
+    } else if (pad.isNavTriggered(nextBtn)) {
         m_homeActionIndex = (m_homeActionIndex + 1) % 4;
     } else if (pad.isNavTriggered(prevBtn)) {
         m_homeActionIndex = (m_homeActionIndex + 3) % 4;
     } else if (pad.isPressed(PadButton::Cross)) {
         if (m_homeActionIndex == 0) {
             setSection(DashboardSection::MyGames);
+            triggerToast(ctx.localization.get("toast.scan_started"), IconId::Library);
             return DashboardAction::RescanLibrary;
         }
         if (m_homeActionIndex == 1) {
@@ -278,7 +360,19 @@ DashboardAction DashboardModule::handleStoreInput(const PadState& pad,
             m_storeDetailOpen = false;
             return DashboardAction::None;
         }
-        if (pad.isPressed(PadButton::Cross)) {
+        const std::vector<std::size_t>& detItems = cachedStoreItems(ctx.store);
+        if (!detItems.empty() && m_storeSelectedIndex < detItems.size()) {
+            const StoreCatalogItem& sel = ctx.store.items()[detItems[m_storeSelectedIndex]];
+            if (sel.contentType == StoreContentType::ThemePack && pad.isPressed(PadButton::L2)) {
+                return DashboardAction::ApplyStoreThemePack;
+            }
+            if (pad.isPressed(PadButton::Cross)) {
+                if (!sel.hasDownloadDelivery() && sel.contentType == StoreContentType::ThemePack) {
+                    return DashboardAction::ApplyStoreThemePack;
+                }
+                return DashboardAction::QueueSelectedStoreDownload;
+            }
+        } else if (pad.isPressed(PadButton::Cross)) {
             return DashboardAction::QueueSelectedStoreDownload;
         }
         return DashboardAction::None;
@@ -302,7 +396,7 @@ DashboardAction DashboardModule::handleStoreInput(const PadState& pad,
         return DashboardAction::RefreshStoreCatalog;
     }
 
-    const std::vector<std::size_t> items = ctx.store.queryIndices(m_storeCategory, m_storeSearchQuery);
+    const std::vector<std::size_t>& items = cachedStoreItems(ctx.store);
     if (items.empty()) {
         if (pad.isPressed(prevBtn)) {
             m_focusZone = FocusZone::Rail;
@@ -412,6 +506,48 @@ DashboardAction DashboardModule::handleFreePlayInput(const PadState& pad,
     return DashboardAction::None;
 }
 
+DashboardAction DashboardModule::handleDownloadsInput(const PadState& pad,
+                                                       DashboardRuntimeContext& ctx) noexcept {
+    const bool rtl = ctx.localization.isRtl();
+    const PadButton prevBtn = rtl ? PadButton::Right : PadButton::Left;
+
+    if (pad.isPressed(PadButton::Select)) {
+        return DashboardAction::ClearFinishedDownloads;
+    }
+
+    const auto& jobs = ctx.downloads.jobs();
+    if (jobs.empty()) {
+        if (pad.isPressed(prevBtn)) {
+            m_focusZone = FocusZone::Rail;
+        }
+        return DashboardAction::None;
+    }
+
+    if (m_downloadSelectedIndex >= jobs.size()) {
+        m_downloadSelectedIndex = jobs.size() - 1;
+    }
+
+    if (pad.isNavTriggered(PadButton::Down)) {
+        if (m_downloadSelectedIndex + 1 < jobs.size()) {
+            ++m_downloadSelectedIndex;
+        }
+    } else if (pad.isNavTriggered(PadButton::Up)) {
+        if (m_downloadSelectedIndex > 0) {
+            --m_downloadSelectedIndex;
+        }
+    } else if (pad.isPressed(prevBtn)) {
+        m_focusZone = FocusZone::Rail;
+    } else if (pad.isPressed(PadButton::Cross)) {
+        return DashboardAction::PauseOrResumeDownload;
+    } else if (pad.isPressed(PadButton::R2)) {
+        return DashboardAction::RetrySelectedDownload;
+    } else if (pad.isPressed(PadButton::L2)) {
+        return DashboardAction::CancelSelectedDownload;
+    }
+
+    return DashboardAction::None;
+}
+
 DashboardAction DashboardModule::handlePkgCenterInput(const PadState& pad,
                                                       DashboardRuntimeContext& ctx) noexcept {
     const bool rtl = ctx.localization.isRtl();
@@ -490,6 +626,7 @@ DashboardAction DashboardModule::handlePkgCenterInput(const PadState& pad,
         return DashboardAction::None;
     }
     if (pad.isPressed(PadButton::Select)) {
+        triggerToast(ctx.localization.get("toast.pkg_scan"), IconId::Pkg);
         return DashboardAction::RefreshPkgCenter;
     }
 
@@ -557,12 +694,18 @@ DashboardAction DashboardModule::handleLibraryInput(const PadState& pad,
         m_librarySelectedIndex = 0;
         return DashboardAction::None;
     }
+    if (pad.isPressed(PadButton::R3)) {
+        m_libraryCoverflow = !m_libraryCoverflow;
+        triggerToast(ctx.localization.get(m_libraryCoverflow ? "library.view_coverflow" : "library.view_grid"),
+                     IconId::Library, 1.8f);
+        return DashboardAction::None;
+    }
 
-    const std::vector<std::size_t> items = ctx.library.queryIndices(
-        m_libFilter, m_libRegion, m_libSearchQuery, m_libSort);
+    const std::vector<std::size_t>& items = cachedLibraryItems(ctx.library);
 
     if (items.empty()) {
         if (pad.isPressed(PadButton::Cross)) {
+            triggerToast(ctx.localization.get("toast.scan_started"), IconId::Library);
             return DashboardAction::RescanLibrary;
         }
         if (pad.isPressed(prevBtn)) {
@@ -573,6 +716,34 @@ DashboardAction DashboardModule::handleLibraryInput(const PadState& pad,
 
     if (m_librarySelectedIndex >= items.size()) {
         m_librarySelectedIndex = items.size() - 1;
+    }
+
+    if (m_libraryCoverflow) {
+        const std::size_t jumpStep = (items.size() > 50u) ? 25u : 3u;
+        if (pad.isNavTriggered(nextBtn)) {
+            if (m_librarySelectedIndex + 1 < items.size()) {
+                ++m_librarySelectedIndex;
+            }
+        } else if (pad.isNavTriggered(prevBtn)) {
+            if (m_librarySelectedIndex == 0) {
+                m_focusZone = FocusZone::Rail;
+                return DashboardAction::None;
+            }
+            --m_librarySelectedIndex;
+        } else if (pad.isNavTriggered(PadButton::Down)) {
+            m_librarySelectedIndex = (m_librarySelectedIndex + jumpStep < items.size())
+                                         ? (m_librarySelectedIndex + jumpStep)
+                                         : (items.size() - 1);
+        } else if (pad.isNavTriggered(PadButton::Up)) {
+            m_librarySelectedIndex = (m_librarySelectedIndex >= jumpStep)
+                                         ? (m_librarySelectedIndex - jumpStep)
+                                         : 0;
+        } else if (pad.isPressed(PadButton::Cross)) {
+            const LibraryGame& sel = ctx.library.games()[items[m_librarySelectedIndex]];
+            ctx.library.markPlayed(sel.titleId, currentEpochSeconds);
+            return DashboardAction::MarkPlayedSelected;
+        }
+        return DashboardAction::None;
     }
 
     constexpr std::size_t kCols = 3;
@@ -598,7 +769,6 @@ DashboardAction DashboardModule::handleLibraryInput(const PadState& pad,
         if (m_librarySelectedIndex >= kCols) {
             m_librarySelectedIndex -= kCols;
         } else {
-            // Cycle Region filter when pressing Up on top row? Let's keep clean row clamping
             m_librarySelectedIndex = 0;
         }
     } else if (pad.isPressed(PadButton::Cross)) {
@@ -637,6 +807,7 @@ DashboardAction DashboardModule::handleSettingsInput(const PadState& pad,
     switch (m_settingsIndex) {
         case 0:
             ctx.theme.cyclePreset(delta);
+            triggerToast(ctx.localization.get("toast.theme_updated"), IconId::Settings);
             return DashboardAction::SaveTheme;
         case 1:
             ctx.theme.cyclePrimaryColor(delta);
@@ -680,6 +851,121 @@ DashboardAction DashboardModule::handleSettingsInput(const PadState& pad,
     }
 }
 
+const std::vector<std::size_t>& DashboardModule::cachedHomeGames(const GameLibrary& lib,
+                                                                 std::size_t* outFavCount,
+                                                                 std::size_t* outRecentCount,
+                                                                 std::size_t* outFirstRecentIdx) const {
+    const u64 rev = lib.dataRevision();
+    if (m_homeCacheRev != rev) {
+        m_homeAllCache = lib.queryIndices(
+            LibraryFilterMode::All, GameRegion::All, "", LibrarySortMode::Alphabetical);
+        m_homeFavCount = 0;
+        m_homeRecentCount = 0;
+        m_homeFirstRecentIdx = 0;
+        u64 bestRecentEpoch = 0;
+        const auto& all = lib.games();
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const LibraryGame& g = all[i];
+            if (g.favorite) ++m_homeFavCount;
+            if (g.lastPlayedEpoch > 0 || g.playCount > 0) {
+                if (m_homeRecentCount == 0 || g.lastPlayedEpoch > bestRecentEpoch) {
+                    bestRecentEpoch = g.lastPlayedEpoch;
+                    m_homeFirstRecentIdx = i;
+                }
+                ++m_homeRecentCount;
+            }
+        }
+        m_homeCacheRev = rev;
+    }
+    if (outFavCount) *outFavCount = m_homeFavCount;
+    if (outRecentCount) *outRecentCount = m_homeRecentCount;
+    if (outFirstRecentIdx) *outFirstRecentIdx = m_homeFirstRecentIdx;
+    return m_homeAllCache;
+}
+
+const std::vector<std::size_t>& DashboardModule::cachedLibraryItems(const GameLibrary& lib) const {
+    const u64 rev = lib.dataRevision();
+    if (m_libCacheRev != rev ||
+        m_libCacheFilter != m_libFilter ||
+        m_libCacheRegion != m_libRegion ||
+        m_libCacheSort != m_libSort ||
+        m_libCacheQuery != m_libSearchQuery) {
+        m_libQueryCache = lib.queryIndices(m_libFilter, m_libRegion, m_libSearchQuery, m_libSort);
+        m_libCacheRev = rev;
+        m_libCacheFilter = m_libFilter;
+        m_libCacheRegion = m_libRegion;
+        m_libCacheSort = m_libSort;
+        m_libCacheQuery = m_libSearchQuery;
+    }
+    return m_libQueryCache;
+}
+
+const std::vector<std::size_t>& DashboardModule::cachedStoreItems(const StoreModule& store) const {
+    const u64 rev = store.dataRevision();
+    if (m_storeCacheRev != rev ||
+        m_storeCacheCat != m_storeCategory ||
+        m_storeCacheQuery != m_storeSearchQuery) {
+        m_storeQueryCache = store.queryIndices(m_storeCategory, m_storeSearchQuery);
+        m_storeCacheRev = rev;
+        m_storeCacheCat = m_storeCategory;
+        m_storeCacheQuery = m_storeSearchQuery;
+    }
+    return m_storeQueryCache;
+}
+
+Color DashboardModule::focusedAmbientColor(const ThemeConfig& th, DashboardRuntimeContext& ctx) const noexcept {
+    Color accent = th.primary;
+    u32 seed = static_cast<u32>(m_section) * 0x9E3779B1u;
+    bool hasItemAccent = false;
+
+    if (m_section == DashboardSection::Home || m_section == DashboardSection::MyGames) {
+        const std::vector<std::size_t>& games = (m_section == DashboardSection::Home)
+                                                    ? cachedHomeGames(ctx.library)
+                                                    : cachedLibraryItems(ctx.library);
+        if (!games.empty()) {
+            const std::size_t idx = (m_section == DashboardSection::Home)
+                                        ? ((m_homeShelfIndex < games.size()) ? m_homeShelfIndex : 0)
+                                        : ((m_librarySelectedIndex < games.size()) ? m_librarySelectedIndex : 0);
+            const std::string& tid = ctx.library.games()[games[idx]].titleId;
+            for (char c : tid) {
+                seed = seed * 33u + static_cast<u32>(static_cast<u8>(c));
+            }
+            hasItemAccent = true;
+        }
+    } else if (m_section == DashboardSection::Store) {
+        const std::vector<std::size_t>& items = cachedStoreItems(ctx.store);
+        if (!items.empty()) {
+            const std::size_t idx = (m_storeSelectedIndex < items.size()) ? m_storeSelectedIndex : 0;
+            for (char c : ctx.store.items()[items[idx]].id) {
+                seed = seed * 33u + static_cast<u32>(static_cast<u8>(c));
+            }
+            hasItemAccent = true;
+        }
+    } else if (m_section == DashboardSection::FreePlay) {
+        accent = th.secondary;
+        hasItemAccent = true;
+    }
+
+    if (!hasItemAccent) {
+        accent.a = 90;
+        return accent;
+    }
+
+    // Shift smoothly between Nexus Electric Blue, Royal Purple, Cyan, and Magenta per focused game
+    const Color palette[4] = {
+        th.primary,
+        th.secondary,
+        Color{0, 212, 255, 255},
+        Color{168, 85, 247, 255}
+    };
+    const Color base = palette[seed & 3u];
+    accent.r = static_cast<u8>((static_cast<u16>(base.r) * 2u + th.primary.r) / 3u);
+    accent.g = static_cast<u8>((static_cast<u16>(base.g) * 2u + th.primary.g) / 3u);
+    accent.b = static_cast<u8>((static_cast<u16>(base.b) * 2u + th.primary.b) / 3u);
+    accent.a = 108;
+    return accent;
+}
+
 void DashboardModule::render(GraphicsEngine& gfx, DashboardRuntimeContext& ctx) noexcept {
     const ThemeConfig& th = ctx.theme.config();
     const bool drawGrid = (th.backgroundStyle == BackgroundStyle::MidnightGrid);
@@ -687,8 +973,9 @@ void DashboardModule::render(GraphicsEngine& gfx, DashboardRuntimeContext& ctx) 
     const Color bottom = GraphicsEngine::scaleColorBrightness(th.bgBottom, th.brightnessPercent);
     const Color pri = ctx.theme.scaled(th.primary);
     const Color sec = ctx.theme.scaled(th.secondary);
+    const Color ambient = ctx.theme.scaled(focusedAmbientColor(th, ctx));
 
-    gfx.clearGradientBackdrop(top, bottom, pri, sec, drawGrid);
+    gfx.clearCinematicBackdrop(top, bottom, pri, sec, ambient, drawGrid);
     ctx.ui.drawParticles(gfx, th);
 
     const Rect safe = gfx.safeAreaRect(ctx.config.data().overscanPercent);
@@ -697,14 +984,14 @@ void DashboardModule::render(GraphicsEngine& gfx, DashboardRuntimeContext& ctx) 
 
     renderTopBar(gfx, ctx, safe, rtl);
 
-    const i32 topBarH = hd1080 ? 74 : 54;
-    const i32 bottomBarH = hd1080 ? 52 : 40;
-    const i32 vGap = hd1080 ? 16 : 10;
+    const i32 topBarH = hd1080 ? 78 : 56;
+    const i32 bottomBarH = hd1080 ? 54 : 42;
+    const i32 vGap = hd1080 ? 14 : 10;
     const i32 hGap = hd1080 ? 20 : 14;
 
     const i32 bodyY = safe.y + topBarH + vGap;
     const i32 bodyH = safe.h - topBarH - bottomBarH - 2 * vGap;
-    const i32 railW = hd1080 ? 290 : 210;
+    const i32 railW = hd1080 ? 300 : 216;
     const i32 contentW = safe.w - railW - hGap;
 
     const Rect railRect{rtl ? (safe.x + contentW + hGap) : safe.x, bodyY, railW, bodyH};
@@ -725,6 +1012,9 @@ void DashboardModule::render(GraphicsEngine& gfx, DashboardRuntimeContext& ctx) 
             break;
         case DashboardSection::MyGames:
             renderLibrarySection(gfx, ctx, contentRect, rtl);
+            break;
+        case DashboardSection::Downloads:
+            renderDownloadsSection(gfx, ctx, contentRect, rtl);
             break;
         case DashboardSection::PkgCenter:
             renderPkgCenterSection(gfx, ctx, contentRect, rtl);
@@ -755,48 +1045,112 @@ void DashboardModule::render(GraphicsEngine& gfx, DashboardRuntimeContext& ctx) 
     if (m_contextOpen) {
         renderContextMenu(gfx, ctx, safe, rtl);
     }
+
+    if (hasActiveToast()) {
+        const i32 tw = hd1080 ? 440 : 340;
+        const i32 thH = hd1080 ? 46 : 36;
+        const Rect toastRect{safe.x + (safe.w - tw) / 2, safe.y + topBarH + 4, tw, thH};
+        ctx.ui.drawToastBanner(gfx, ctx.font, toastRect, m_toastText, m_toastIcon, pri, sec, rtl);
+    }
 }
 
 void DashboardModule::renderTopBar(GraphicsEngine& gfx, DashboardRuntimeContext& ctx,
                                  const Rect& safe, bool rtl) noexcept {
     const ThemeConfig& th = ctx.theme.config();
     const bool hd1080 = gfx.display().is1080p;
-    const i32 h = hd1080 ? 74 : 54;
+    const i32 h = hd1080 ? 78 : 56;
     const Color panelBg = mixPanelColor(th.panelBg, th.brightnessPercent);
     const Color border = ctx.theme.scaled(th.borderDim);
     const Color pri = ctx.theme.scaled(th.primary);
+    const Color sec = ctx.theme.scaled(th.secondary);
     const Color textPri = ctx.theme.scaled(th.textPrimary);
     const Color textMut = ctx.theme.scaled(th.textMuted);
 
     const Rect bar{safe.x, safe.y, safe.w, h};
-    gfx.drawRoundedPanel(bar, 12, panelBg, border, false);
+    gfx.drawDropShadow(bar, 14, 8, 70);
+    gfx.drawRoundedPanel(bar, 14, panelBg, border, false);
+    gfx.fillHorizontalGradientRect(Rect{bar.x + 14, bar.y + h - 2, bar.w - 28, 1},
+                                   Color{pri.r, pri.g, pri.b, 90},
+                                   Color{sec.r, sec.g, sec.b, 90});
 
-    // Logo + Brand title
-    const i32 logoSize = hd1080 ? 46 : 34;
+    // Logo + NEXUS ULTIMATE brand + neon badge
+    const i32 logoSize = hd1080 ? 48 : 34;
     const i32 logoX = rtl ? (bar.x + bar.w - logoSize - 16) : (bar.x + 16);
     ctx.ui.drawNexusLogo(gfx, Rect{logoX, bar.y + (h - logoSize) / 2, logoSize, logoSize}, th);
 
-    const i32 titleW = hd1080 ? 440 : 300;
-    const i32 titleX = rtl ? (logoX - titleW - 14) : (logoX + logoSize + 14);
-    ctx.font.drawString(gfx, Rect{titleX, bar.y + 6, titleW, h / 2},
-                        FontSize::Heading, pri, "NEXUS", rtl);
-    ctx.font.drawString(gfx, Rect{titleX, bar.y + h / 2 - 2, titleW, h / 2 - 4},
-                        FontSize::Small, textMut, ctx.localization.get("app.subtitle"), rtl);
+    const i32 brandW = hd1080 ? 118 : 88;
+    const i32 badgeW = hd1080 ? 116 : 84;
+    const i32 badgeH = hd1080 ? 24 : 18;
+    const i32 brandX = rtl ? (logoX - brandW - 12) : (logoX + logoSize + 12);
+    const i32 badgeX = rtl ? (brandX - badgeW - 6) : (brandX + brandW + 4);
 
-    // Right-side (or Left-side in RTL) live telemetry pills: Clock, Network, Storage, User
+    ctx.font.drawString(gfx, Rect{brandX, bar.y + (hd1080 ? 10 : 6), brandW, h / 2},
+                        FontSize::Heading, textPri, "NEXUS", rtl);
+    ctx.font.drawString(gfx, Rect{brandX, bar.y + h / 2 - 1, brandW + badgeW, h / 2 - 4},
+                        FontSize::Small, textMut, ctx.localization.get("app.subtitle"), rtl);
+    ctx.ui.drawBadge(gfx, ctx.font, Rect{badgeX, bar.y + (hd1080 ? 12 : 7), badgeW, badgeH},
+                     ctx.localization.get("app.ultimate_badge"),
+                     Color{sec.r, sec.g, sec.b, 48}, sec, pri, rtl);
+
+    // LiftOff-style quick section strip (center)
+    constexpr DashboardSection kQuickTabs[6] = {
+        DashboardSection::Home,
+        DashboardSection::Store,
+        DashboardSection::FreePlay,
+        DashboardSection::MyGames,
+        DashboardSection::PkgCenter,
+        DashboardSection::Settings
+    };
+    const i32 leftReserve = logoSize + brandW + badgeW + 46;
+    const i32 rightReserve = hd1080 ? 410 : 280;
+    const i32 stripW = bar.w - leftReserve - rightReserve;
+    if (stripW >= 320) {
+        const i32 stripX = rtl ? (bar.x + rightReserve + 12) : (bar.x + leftReserve);
+        const i32 pillW = hd1080 ? 34 : 26;
+        const i32 pillH = hd1080 ? 24 : 18;
+        const i32 pillY = bar.y + (h - pillH) / 2;
+        const i32 tabAreaW = stripW - 2 * pillW - 16;
+        const i32 tabW = tabAreaW / 6;
+
+        ctx.ui.drawPsButtonPill(gfx, ctx.font, Rect{stripX, pillY, pillW, pillH},
+                                rtl ? "R1" : "L1", sec, Color{14, 18, 36, 220});
+        for (int t = 0; t < 6; ++t) {
+            const int vis = rtl ? (5 - t) : t;
+            const DashboardSection tSec = kQuickTabs[t];
+            const bool active = (m_section == tSec);
+            const Rect tabR{stripX + pillW + 8 + vis * tabW, bar.y + (hd1080 ? 18 : 11), tabW - 4, h - (hd1080 ? 36 : 22)};
+            if (active) {
+                gfx.fillRoundedRect(tabR, 8, Color{pri.r, pri.g, pri.b, 38});
+                gfx.drawRoundedOutline(tabR, 8, 1, pri);
+            }
+            ctx.font.drawString(gfx, tabR, FontSize::Small, active ? textPri : textMut,
+                                ctx.localization.get(sectionLocKey(tSec)), rtl, TextAlign::Center);
+        }
+        ctx.ui.drawPsButtonPill(gfx, ctx.font, Rect{stripX + stripW - pillW, pillY, pillW, pillH},
+                                rtl ? "L1" : "R1", pri, Color{14, 18, 36, 220});
+    }
+
+    // Right-side telemetry pills: HDD0 + Net + Clock
     const SystemInfoSnapshot& sys = ctx.systemCenter.snapshot();
     const std::string clockStr = formatCurrentClock();
     const std::string netStr = ctx.localization.get(ctx.network.statusLocKey());
     const std::string hddStr = sys.hddKnown ? sys.hddSummary : "Storage N/A";
-    const std::string userStr = ctx.localization.get("top.user_placeholder");
+    const std::size_t activeDl = ctx.downloads.activeOrQueuedCount();
+    std::string statusLine = hddStr + "  |  " + netStr + "  |  " + clockStr;
+    if (activeDl > 0) {
+        char dlBuf[32];
+        std::snprintf(dlBuf, sizeof(dlBuf), "DL:%zu  |  ", activeDl);
+        statusLine = std::string(dlBuf) + statusLine;
+    }
 
-    const std::string statusLine = userStr + "  |  " + hddStr + "  |  " + netStr + "  |  " + clockStr;
-    const i32 statusW = safe.w - titleW - logoSize - 80;
+    const i32 statusW = std::min(rightReserve - 20, safe.w / 3);
     const i32 statusX = rtl ? (bar.x + 16) : (bar.x + bar.w - statusW - 16);
-    if (statusW > 180) {
-        ctx.font.drawString(gfx, Rect{statusX, bar.y, statusW, h},
-                            FontSize::Small, textPri, statusLine, rtl,
-                            rtl ? TextAlign::Left : TextAlign::Right);
+    if (statusW > 140) {
+        const Rect statPill{statusX, bar.y + (hd1080 ? 18 : 11), statusW, h - (hd1080 ? 36 : 22)};
+        gfx.fillRoundedRect(statPill, 9, Color{10, 14, 30, 190});
+        gfx.drawRoundedOutline(statPill, 9, 1, Color{border.r, border.g, border.b, 140});
+        ctx.font.drawString(gfx, Rect{statPill.x + 10, statPill.y, statPill.w - 20, statPill.h},
+                            FontSize::Small, textPri, statusLine, rtl, TextAlign::Center);
     }
 }
 
@@ -807,41 +1161,117 @@ void DashboardModule::renderLeftRail(GraphicsEngine& gfx, DashboardRuntimeContex
     const Color panelBg = mixPanelColor(th.panelBg, th.brightnessPercent);
     const Color activeBg = mixPanelColor(th.panelActiveBg, th.brightnessPercent);
     const Color pri = ctx.theme.scaled(th.primary);
+    const Color sec = ctx.theme.scaled(th.secondary);
     const Color border = ctx.theme.scaled(th.borderDim);
     const Color textPri = ctx.theme.scaled(th.textPrimary);
     const Color textMut = ctx.theme.scaled(th.textMuted);
 
-    gfx.drawRoundedPanel(railRect, 12, panelBg, border, false);
+    gfx.drawDropShadow(railRect, 14, 8, 65);
+    gfx.drawRoundedPanel(railRect, 14, panelBg, border, false);
 
+    // Vault-style category groupings:
+    // Header 0 (MAIN) above 0; Header 1 (LIBRARY & MEDIA) above 3; Header 2 (PS3 TOOLS) above 5
     const i32 pad = 10;
-    const i32 gap = hd1080 ? 8 : 5;
-    const i32 itemH = (railRect.h - 2 * pad - static_cast<i32>(kSectionCount - 1) * gap) /
+    const i32 hdrH = hd1080 ? 22 : 16;
+    const i32 gap = hd1080 ? 6 : 4;
+    const i32 totalHdrsH = 3 * hdrH;
+    const i32 itemH = (railRect.h - 2 * pad - totalHdrsH - static_cast<i32>(kSectionCount - 1) * gap) /
                       static_cast<i32>(kSectionCount);
-    const i32 iconSize = hd1080 ? 22 : 16;
+    const i32 iconSize = hd1080 ? 20 : 15;
+
+    auto yForSection = [&](std::size_t idx) noexcept -> i32 {
+        i32 hdrsBefore = 1; // MAIN header at top
+        if (idx >= 3) ++hdrsBefore;
+        if (idx >= 5) ++hdrsBefore;
+        return railRect.y + pad + hdrsBefore * hdrH + static_cast<i32>(idx) * (itemH + gap);
+    };
+
+    // Smooth interpolated neon cursor background across section rows
+    const float clampedAnim = (m_railAnimIndex < 0.0f)
+                                  ? 0.0f
+                                  : ((m_railAnimIndex > static_cast<float>(kSectionCount - 1))
+                                         ? static_cast<float>(kSectionCount - 1)
+                                         : m_railAnimIndex);
+    const std::size_t baseIdx = static_cast<std::size_t>(clampedAnim);
+    const std::size_t nextIdx = (baseIdx + 1 < kSectionCount) ? (baseIdx + 1) : baseIdx;
+    const float frac = clampedAnim - static_cast<float>(baseIdx);
+    const i32 yA = yForSection(baseIdx);
+    const i32 yB = yForSection(nextIdx);
+    const i32 smoothY = yA + static_cast<i32>(static_cast<float>(yB - yA) * frac);
+    const Rect animRect{railRect.x + pad, smoothY, railRect.w - 2 * pad, itemH};
+
+    Color glow = pri;
+    glow.a = ctx.ui.animatedFocusAlpha(165);
+    gfx.drawRoundedPanel(animRect, 9, activeBg,
+                         (m_focusZone == FocusZone::Rail) ? pri : sec,
+                         m_focusZone == FocusZone::Rail, glow);
+    // Crisp side neon accent bar (OmniDash style)
+    const i32 accentBarX = rtl ? (animRect.x + animRect.w - 4) : (animRect.x + 1);
+    gfx.fillRoundedRect(Rect{accentBarX, animRect.y + 6, 3, animRect.h - 12}, 2, pri);
 
     for (std::size_t i = 0; i < kSectionCount; ++i) {
-        const DashboardSection sec = static_cast<DashboardSection>(i);
-        const bool isActive = (sec == m_section);
-        const bool focused = isActive && (m_focusZone == FocusZone::Rail);
-        const Rect itemRect{railRect.x + pad, railRect.y + pad + static_cast<i32>(i) * (itemH + gap),
-                            railRect.w - 2 * pad, itemH};
+        const i32 itemY = yForSection(i);
+        if (i == 0 || i == 3 || i == 5) {
+            const char* catKey = (i == 0) ? "nav.cat_main"
+                               : (i == 3) ? "nav.cat_library"
+                                          : "nav.cat_tools";
+            ctx.font.drawString(gfx, Rect{railRect.x + pad + 6, itemY - hdrH, railRect.w - 2 * pad - 12, hdrH},
+                                FontSize::Small, sec, ctx.localization.get(catKey), rtl);
+        }
 
-        Color glow = pri;
-        glow.a = ctx.ui.animatedFocusAlpha(150);
-        gfx.drawRoundedPanel(itemRect, 8,
-                             isActive ? activeBg : Color{10, 14, 28, 120},
-                             focused ? pri : (isActive ? th.secondary : Color{36, 48, 82, 120}),
-                             focused, glow);
+        const DashboardSection secId = static_cast<DashboardSection>(i);
+        const bool isActive = (secId == m_section);
+        const Rect itemRect{railRect.x + pad, itemY, railRect.w - 2 * pad, itemH};
+
+        if (!isActive) {
+            gfx.fillRoundedRect(itemRect, 8, Color{10, 14, 30, 88});
+        }
 
         const i32 iconX = rtl ? (itemRect.x + itemRect.w - iconSize - 12) : (itemRect.x + 12);
         const Color labelCol = isActive ? textPri : textMut;
         ctx.ui.drawIcon(gfx, Rect{iconX, itemRect.y + (itemH - iconSize) / 2, iconSize, iconSize},
-                        sectionIcon(sec), isActive ? pri : textMut);
+                        sectionIcon(secId), isActive ? pri : textMut);
 
-        const i32 labelW = itemRect.w - iconSize - 34;
-        const i32 labelX = rtl ? (itemRect.x + 10) : (iconX + iconSize + 10);
+        // Right-hand count or DEV pill
+        std::string badgeText;
+        if (!isSectionImplemented(secId)) {
+            badgeText = "DEV";
+        } else if (secId == DashboardSection::Store) {
+            char b[16];
+            std::snprintf(b, sizeof(b), "%zu", ctx.store.items().size());
+            badgeText = b;
+        } else if (secId == DashboardSection::FreePlay) {
+            char b[16];
+            std::snprintf(b, sizeof(b), "%zu", ctx.freePlay.entries().size());
+            badgeText = b;
+        } else if (secId == DashboardSection::MyGames && !ctx.library.games().empty()) {
+            char b[16];
+            std::snprintf(b, sizeof(b), "%zu", ctx.library.games().size());
+            badgeText = b;
+        } else if (secId == DashboardSection::Downloads && !ctx.downloads.jobs().empty()) {
+            char b[16];
+            std::snprintf(b, sizeof(b), "%zu", ctx.downloads.jobs().size());
+            badgeText = b;
+        } else if (secId == DashboardSection::PkgCenter && !ctx.pkgCenter.packages().empty()) {
+            char b[16];
+            std::snprintf(b, sizeof(b), "%zu", ctx.pkgCenter.packages().size());
+            badgeText = b;
+        }
+
+        const i32 badgeW = badgeText.empty() ? 0 : (hd1080 ? 44 : 34);
+        const i32 badgeH = hd1080 ? 22 : 17;
+        if (badgeW > 0) {
+            const i32 bx = rtl ? (itemRect.x + 8) : (itemRect.x + itemRect.w - badgeW - 8);
+            const Color bCol = isSectionImplemented(secId) ? pri : sec;
+            ctx.ui.drawBadge(gfx, ctx.font, Rect{bx, itemRect.y + (itemH - badgeH) / 2, badgeW, badgeH},
+                             badgeText, Color{12, 18, 36, 210},
+                             Color{bCol.r, bCol.g, bCol.b, 130}, isActive ? textPri : bCol, rtl);
+        }
+
+        const i32 labelW = itemRect.w - iconSize - (badgeW > 0 ? (badgeW + 40) : 34);
+        const i32 labelX = rtl ? (itemRect.x + (badgeW > 0 ? badgeW + 14 : 10)) : (iconX + iconSize + 10);
         ctx.font.drawString(gfx, Rect{labelX, itemRect.y, labelW, itemH},
-                            FontSize::Body, labelCol, ctx.localization.get(sectionLocKey(sec)), rtl);
+                            FontSize::Body, labelCol, ctx.localization.get(sectionLocKey(secId)), rtl);
     }
 }
 
@@ -857,49 +1287,88 @@ void DashboardModule::renderHomeSection(GraphicsEngine& gfx, DashboardRuntimeCon
     const Color textPri = ctx.theme.scaled(th.textPrimary);
     const Color textMut = ctx.theme.scaled(th.textMuted);
 
-    // 1. Featured Game / Onboarding Hero Card
-    const i32 heroH = (body.h * 34) / 100;
-    const Rect hero{body.x, body.y, body.w, heroH};
-    gfx.drawRoundedPanel(hero, 14, panelBg, sec, false);
+    std::size_t favCount = 0;
+    std::size_t recentCount = 0;
+    std::size_t firstRecentIdx = 0;
+    const std::vector<std::size_t>& allGames = cachedHomeGames(
+        ctx.library, &favCount, &recentCount, &firstRecentIdx);
 
-    const std::vector<std::size_t> allGames = ctx.library.queryIndices(
-        LibraryFilterMode::All, GameRegion::All, "", LibrarySortMode::Alphabetical);
+    // 1. LiftOff Cinematic Hero Stage
+    const i32 heroH = (body.h * (allGames.empty() ? 38 : 44)) / 100;
+    const Rect hero{body.x, body.y, body.w, heroH};
+    gfx.drawDropShadow(hero, 16, 12, 85);
+    gfx.drawRoundedPanel(hero, 16, panelBg, sec, false);
+    gfx.fillHorizontalGradientRect(
+        Rect{hero.x + 2, hero.y + 2, hero.w - 4, hero.h - 4},
+        rtl ? Color{sec.r, sec.g, sec.b, 20} : Color{pri.r, pri.g, pri.b, 42},
+        rtl ? Color{pri.r, pri.g, pri.b, 42} : Color{sec.r, sec.g, sec.b, 20});
 
     if (!allGames.empty()) {
-        const LibraryGame& feat = ctx.library.games()[allGames[0]];
+        const std::size_t heroIdx = (m_homeShelfIndex < allGames.size()) ? m_homeShelfIndex : 0;
+        const LibraryGame& feat = ctx.library.games()[allGames[heroIdx]];
         const ImageData& cover = ctx.textures.getOrQueueCover(
             feat.titleId, feat.coverPath, feat.titleId.c_str(), pri, sec);
-        const i32 covSize = heroH - 32;
-        const i32 covX = rtl ? (hero.x + hero.w - covSize - 20) : (hero.x + 20);
-        gfx.blitArgbImage(Rect{covX, hero.y + 16, covSize, covSize},
-                          cover.pixels.data(), cover.width, cover.height, 255);
-        gfx.drawRoundedOutline(Rect{covX, hero.y + 16, covSize, covSize}, 8, 2, pri);
+        const i32 covH = heroH - (hd1080 ? 40 : 28);
+        const i32 covW = std::max(covH, (covH * 4) / 5);
+        const i32 covX = rtl ? (hero.x + hero.w - covW - 22) : (hero.x + 22);
+        const Rect covRect{covX, hero.y + (heroH - covH) / 2, covW, covH};
+        gfx.drawDropShadow(covRect, 12, 10, 95);
+        gfx.blitRoundedArgbImage(covRect, 10, cover.pixels.data(), cover.width, cover.height, 255);
+        gfx.drawRoundedOutline(covRect, 10, 2, m_homeShelfFocused ? pri : sec);
 
-        const i32 textW = hero.w - covSize - 64;
-        const i32 textX = rtl ? (hero.x + 20) : (covX + covSize + 22);
-        ctx.font.drawString(gfx, Rect{textX, hero.y + 18, textW, 28},
-                            FontSize::Small, pri, ctx.localization.get("home.featured"), rtl);
-        ctx.font.drawString(gfx, Rect{textX, hero.y + 52, textW, 40},
+        const i32 textW = hero.w - covW - 70;
+        const i32 textX = rtl ? (hero.x + 24) : (covX + covW + 24);
+        const char* eyebrowKey = (recentCount == 0) ? "home.featured" : "home.resume_eyebrow";
+        ctx.font.drawString(gfx, Rect{textX, hero.y + (hd1080 ? 22 : 14), textW, 24},
+                            FontSize::Small, pri, ctx.localization.get(eyebrowKey), rtl);
+        ctx.font.drawString(gfx, Rect{textX, hero.y + (hd1080 ? 52 : 38), textW, hd1080 ? 46 : 36},
                             FontSize::Display, textPri, feat.title, rtl);
+
+        // Metadata pills row
         const std::string meta = feat.titleId + "  ·  " +
                                  GameLibrary::regionName(feat.region) + "  ·  " +
                                  GameLibrary::formatSizeHuman(feat.sizeBytes) + "  ·  " +
                                  feat.locationLabel;
-        ctx.font.drawString(gfx, Rect{textX, hero.y + 104, textW, 30},
+        ctx.font.drawString(gfx, Rect{textX, hero.y + (hd1080 ? 108 : 80), textW, 26},
                             FontSize::Body, textMut, meta, rtl);
+
+        // LiftOff Gradient CTA Pill + Carousel dots
+        const i32 ctaW = hd1080 ? 230 : 185;
+        const i32 ctaH = hd1080 ? 44 : 34;
+        const i32 ctaX = rtl ? (textX + textW - ctaW) : textX;
+        const i32 ctaY = hero.y + heroH - ctaH - (hd1080 ? 22 : 14);
+        ctx.ui.drawCtaPill(gfx, ctx.font, Rect{ctaX, ctaY, ctaW, ctaH},
+                           ctx.localization.get("home.cta_open"), pri, sec,
+                           m_homeShelfFocused && (m_focusZone == FocusZone::Content), rtl);
+
+        // Indicator dots (bounded 6-dot carousel window)
+        const std::size_t dotCount = std::min<std::size_t>(allGames.size(), 6);
+        const i32 dotsStartX = rtl ? (ctaX - static_cast<i32>(dotCount) * 16 - 16) : (ctaX + ctaW + 22);
+        for (std::size_t d = 0; d < dotCount; ++d) {
+            const bool activeDot = (d == (heroIdx % dotCount));
+            gfx.fillCircle(dotsStartX + static_cast<i32>(d) * 16, ctaY + ctaH / 2,
+                           activeDot ? 5 : 3, activeDot ? pri : textMut);
+        }
     } else {
-        ctx.font.drawString(gfx, Rect{hero.x + 24, hero.y + 22, hero.w - 48, 32},
+        const i32 padX = 28;
+        ctx.font.drawString(gfx, Rect{hero.x + padX, hero.y + 18, hero.w - 2 * padX, 26},
                             FontSize::Small, pri, ctx.localization.get("home.featured"), rtl);
-        ctx.font.drawString(gfx, Rect{hero.x + 24, hero.y + 60, hero.w - 48, 44},
-                            FontSize::Heading, textPri, ctx.localization.get("home.no_games_title"), rtl);
-        ctx.font.drawString(gfx, Rect{hero.x + 24, hero.y + 112, hero.w - 48, 34},
+        ctx.font.drawString(gfx, Rect{hero.x + padX, hero.y + 50, hero.w - 2 * padX, 42},
+                            FontSize::Display, textPri, ctx.localization.get("home.no_games_title"), rtl);
+        ctx.font.drawString(gfx, Rect{hero.x + padX, hero.y + 98, hero.w - 2 * padX, 32},
                             FontSize::Body, textMut, ctx.localization.get("home.no_games_desc"), rtl);
+        const i32 ctaW = hd1080 ? 230 : 190;
+        const i32 ctaH = hd1080 ? 42 : 34;
+        const i32 ctaX = rtl ? (hero.x + hero.w - padX - ctaW) : (hero.x + padX);
+        ctx.ui.drawCtaPill(gfx, ctx.font, Rect{ctaX, hero.y + heroH - ctaH - 18, ctaW, ctaH},
+                           ctx.localization.get("home.cta_scan"), pri, sec,
+                           (m_focusZone == FocusZone::Content) && (m_homeActionIndex == 0), rtl);
     }
 
-    // 2. Quick Actions Row (4 focusable tiles)
-    const i32 gap = hd1080 ? 14 : 10;
+    // 2. LiftOff Quick-Launch Dock (4 focusable tiles)
+    const i32 gap = hd1080 ? 14 : 8;
     const i32 qaY = hero.y + heroH + gap;
-    const i32 qaH = hd1080 ? 92 : 66;
+    const i32 qaH = hd1080 ? 74 : 52;
     const i32 qaW = (body.w - 3 * gap) / 4;
     const char* qaKeys[4] = {
         "home.action_scan",
@@ -914,26 +1383,88 @@ void DashboardModule::renderHomeSection(GraphicsEngine& gfx, DashboardRuntimeCon
     for (std::size_t i = 0; i < 4; ++i) {
         const std::size_t visIdx = rtl ? (3 - i) : i;
         const Rect qaRect{body.x + static_cast<i32>(visIdx) * (qaW + gap), qaY, qaW, qaH};
-        const bool focused = (m_focusZone == FocusZone::Content) && (m_homeActionIndex == i);
+        const bool focused = (m_focusZone == FocusZone::Content) && !m_homeShelfFocused && (m_homeActionIndex == i);
         Color glow = pri;
-        glow.a = ctx.ui.animatedFocusAlpha(140);
+        glow.a = ctx.ui.animatedFocusAlpha(145);
+        if (focused) {
+            gfx.drawDropShadow(qaRect, 10, 6, 75);
+        }
         gfx.drawRoundedPanel(qaRect, 10, focused ? activeBg : panelBg,
                              focused ? pri : border, focused, glow);
-        const i32 iSz = hd1080 ? 24 : 18;
-        const i32 qaIconX = rtl ? (qaRect.x + qaRect.w - iSz - 14) : (qaRect.x + 14);
-        const i32 qaTxtX = rtl ? (qaRect.x + 12) : (qaRect.x + iSz + 24);
+        const i32 iSz = hd1080 ? 22 : 16;
+        const i32 qaIconX = rtl ? (qaRect.x + qaRect.w - iSz - 12) : (qaRect.x + 12);
+        const i32 qaTxtX = rtl ? (qaRect.x + 10) : (qaRect.x + iSz + 20);
         ctx.ui.drawIcon(gfx, Rect{qaIconX, qaRect.y + (qaH - iSz) / 2, iSz, iSz},
                         qaIcons[i], focused ? pri : textMut);
-        ctx.font.drawString(gfx, Rect{qaTxtX, qaRect.y, qaRect.w - iSz - 36, qaH},
+        ctx.font.drawString(gfx, Rect{qaTxtX, qaRect.y, qaRect.w - iSz - 30, qaH},
                             FontSize::Body, focused ? textPri : textMut,
                             ctx.localization.get(qaKeys[i]), rtl);
     }
 
-    // 3. Lower Grid: Recent/Favorites summary + Live System Status Cards
+    // 3. Lower Stage: OmniDash Portrait Cover Shelf (when games exist) OR Telemetry Summary Cards
     const i32 lowY = qaY + qaH + gap;
     const i32 lowH = body.y + body.h - lowY;
-    const i32 halfW = (body.w - gap) / 2;
+    const SystemInfoSnapshot& sys = ctx.systemCenter.snapshot();
 
+    if (!allGames.empty() && lowH >= 130) {
+        const i32 stripH = hd1080 ? 34 : 26;
+        const i32 shelfH = lowH - stripH - 6;
+
+        ctx.font.drawString(gfx, Rect{body.x + 4, lowY, body.w - 8, 22},
+                            FontSize::Small, m_homeShelfFocused ? pri : sec,
+                            ctx.localization.get("home.shelf_title"), rtl);
+
+        const i32 cardTop = lowY + 26;
+        const i32 cardAreaH = shelfH - 28;
+        const std::size_t visibleCount = std::min<std::size_t>(allGames.size(), 5);
+        const i32 cardW = (body.w - static_cast<i32>(visibleCount - 1) * gap) / 5;
+        const std::size_t startIdx = (allGames.size() > 5 && m_homeShelfIndex >= 3)
+                                         ? std::min(m_homeShelfIndex - 2, allGames.size() - 5)
+                                         : 0;
+
+        for (std::size_t slot = 0; slot < visibleCount; ++slot) {
+            const std::size_t gPos = startIdx + slot;
+            const LibraryGame& g = ctx.library.games()[allGames[gPos]];
+            const std::size_t visSlot = rtl ? (4 - slot) : slot;
+            const bool active = m_homeShelfFocused && (m_focusZone == FocusZone::Content) && (gPos == m_homeShelfIndex);
+            const i32 popOffset = active ? (hd1080 ? -8 : -6) : 0;
+            const Rect card{
+                body.x + static_cast<i32>(visSlot) * (cardW + gap),
+                cardTop + popOffset,
+                cardW,
+                cardAreaH
+            };
+            Color glow = pri;
+            glow.a = ctx.ui.animatedFocusAlpha(165);
+            if (active) {
+                gfx.drawDropShadow(card, 12, 8, 90);
+            }
+            gfx.drawRoundedPanel(card, 12, active ? activeBg : panelBg, active ? pri : border, active, glow);
+
+            const i32 artH = card.h - (hd1080 ? 44 : 34);
+            const Rect artR{card.x + 8, card.y + 8, card.w - 16, std::max(24, artH)};
+            const ImageData& cov = ctx.textures.getOrQueueCover(
+                g.titleId, g.coverPath, g.titleId.c_str(), pri, sec);
+            gfx.blitRoundedArgbImage(artR, 8, cov.pixels.data(), cov.width, cov.height, 255);
+            gfx.drawRoundedOutline(artR, 8, 1, active ? pri : border);
+
+            ctx.font.drawString(gfx, Rect{card.x + 10, card.y + card.h - (hd1080 ? 32 : 24), card.w - 20, 22},
+                                FontSize::Small, active ? textPri : textMut, g.title, rtl);
+        }
+
+        // Compact bottom PS3 status strip
+        const Rect strip{body.x, lowY + shelfH + 6, body.w, stripH};
+        gfx.drawRoundedPanel(strip, 8, panelBg, border, false);
+        char libStat[224];
+        std::snprintf(libStat, sizeof(libStat), "%zu Games (%zu Merged)  |  %zu Fav  |  %s  |  %s",
+                      ctx.library.games().size(), ctx.library.mergedSources().size(),
+                      favCount, sys.compatEnvironment.c_str(), sys.hddSummary.c_str());
+        ctx.font.drawString(gfx, Rect{strip.x + 14, strip.y, strip.w - 28, stripH},
+                            FontSize::Small, textMut, libStat, rtl);
+        return;
+    }
+
+    const i32 halfW = (body.w - gap) / 2;
     const Rect libSummary{rtl ? (body.x + halfW + gap) : body.x, lowY, halfW, lowH};
     const Rect sysSummary{rtl ? body.x : (body.x + halfW + gap), lowY, halfW, lowH};
 
@@ -941,19 +1472,14 @@ void DashboardModule::renderHomeSection(GraphicsEngine& gfx, DashboardRuntimeCon
     ctx.font.drawString(gfx, Rect{libSummary.x + 18, libSummary.y + 14, libSummary.w - 36, 30},
                         FontSize::Heading, pri, ctx.localization.get("home.library_summary"), rtl);
 
-    const std::vector<std::size_t> favs = ctx.library.queryIndices(
-        LibraryFilterMode::Favorites, GameRegion::All, "", LibrarySortMode::Alphabetical);
-    const std::vector<std::size_t> recents = ctx.library.queryIndices(
-        LibraryFilterMode::Recent, GameRegion::All, "", LibrarySortMode::Recent);
-
     char countBuf[96];
     std::snprintf(countBuf, sizeof(countBuf), "%zu Total  |  %zu Favorites  |  %zu Recent",
-                  ctx.library.games().size(), favs.size(), recents.size());
+                  ctx.library.games().size(), favCount, recentCount);
     ctx.font.drawString(gfx, Rect{libSummary.x + 18, libSummary.y + 52, libSummary.w - 36, 28},
                         FontSize::Body, textPri, countBuf, rtl);
 
-    if (!recents.empty()) {
-        const LibraryGame& rg = ctx.library.games()[recents[0]];
+    if (recentCount > 0 && firstRecentIdx < ctx.library.games().size()) {
+        const LibraryGame& rg = ctx.library.games()[firstRecentIdx];
         ctx.font.drawString(gfx, Rect{libSummary.x + 18, libSummary.y + 92, libSummary.w - 36, 28},
                             FontSize::Small, textMut,
                             ctx.localization.get("home.recent_label") + ": " + rg.title, rtl);
@@ -963,8 +1489,6 @@ void DashboardModule::renderHomeSection(GraphicsEngine& gfx, DashboardRuntimeCon
                             ctx.localization.get("home.no_recent"), rtl);
     }
 
-    // System status card
-    const SystemInfoSnapshot& sys = ctx.systemCenter.snapshot();
     gfx.drawRoundedPanel(sysSummary, 12, panelBg, border, false);
     ctx.font.drawString(gfx, Rect{sysSummary.x + 18, sysSummary.y + 14, sysSummary.w - 36, 30},
                         FontSize::Heading, sec, ctx.localization.get("home.system_status"), rtl);
@@ -1011,7 +1535,10 @@ void DashboardModule::renderStoreSection(GraphicsEngine& gfx, DashboardRuntimeCo
     const i32 gap = hd1080 ? 14 : 10;
     const i32 featH = hd1080 ? 150 : 106;
     const Rect featRect{body.x, toolbar.y + toolH + gap, body.w, featH};
+    gfx.drawDropShadow(featRect, 12, 8, 70);
     gfx.drawRoundedPanel(featRect, 12, panelBg, sec, false);
+    gfx.fillHorizontalGradientRect(Rect{featRect.x + 2, featRect.y + 2, featRect.w - 4, featRect.h - 4},
+                                   Color{pri.r, pri.g, pri.b, 26}, Color{sec.r, sec.g, sec.b, 18});
 
     if (!ctx.store.items().empty()) {
         const StoreCatalogItem& feat = ctx.store.items()[ctx.store.featuredItemIndex()];
@@ -1019,8 +1546,8 @@ void DashboardModule::renderStoreSection(GraphicsEngine& gfx, DashboardRuntimeCo
         const i32 covX = rtl ? (featRect.x + featRect.w - covSz - 16) : (featRect.x + 16);
         const ImageData& cov = ctx.textures.getOrQueueCover(
             feat.id, feat.artworkPath, feat.id.c_str(), pri, sec);
-        gfx.blitArgbImage(Rect{covX, featRect.y + 12, covSz, covSz},
-                          cov.pixels.data(), cov.width, cov.height, 255);
+        gfx.blitRoundedArgbImage(Rect{covX, featRect.y + 12, covSz, covSz}, 8,
+                                 cov.pixels.data(), cov.width, cov.height, 255);
         gfx.drawRoundedOutline(Rect{covX, featRect.y + 12, covSz, covSz}, 8, 2, pri);
 
         const i32 txW = featRect.w - covSz - 52;
@@ -1038,7 +1565,7 @@ void DashboardModule::renderStoreSection(GraphicsEngine& gfx, DashboardRuntimeCo
                             FontSize::Small, textMut, meta, rtl);
     }
 
-    const std::vector<std::size_t> items = ctx.store.queryIndices(m_storeCategory, m_storeSearchQuery);
+    const std::vector<std::size_t>& items = cachedStoreItems(ctx.store);
     const i32 gridY = featRect.y + featH + gap;
     const i32 gridH = body.y + body.h - gridY;
 
@@ -1064,15 +1591,18 @@ void DashboardModule::renderStoreSection(GraphicsEngine& gfx, DashboardRuntimeCo
             if (idxPos >= items.size()) break;
             const StoreCatalogItem& it = ctx.store.items()[items[idxPos]];
             const std::size_t visCol = rtl ? (kCols - 1 - col) : col;
+            const bool focused = (m_focusZone == FocusZone::Content) && (idxPos == m_storeSelectedIndex);
             const Rect card{
                 body.x + static_cast<i32>(visCol) * (cardW + gap),
-                gridY + static_cast<i32>(row) * (cardH + gap),
+                gridY + static_cast<i32>(row) * (cardH + gap) + (focused ? -4 : 0),
                 cardW,
                 cardH
             };
-            const bool focused = (m_focusZone == FocusZone::Content) && (idxPos == m_storeSelectedIndex);
             Color glow = pri;
-            glow.a = ctx.ui.animatedFocusAlpha(150);
+            glow.a = ctx.ui.animatedFocusAlpha(155);
+            if (focused) {
+                gfx.drawDropShadow(card, 12, 8, 85);
+            }
             gfx.drawRoundedPanel(card, 12, focused ? activeBg : panelBg,
                                  focused ? pri : border, focused, glow);
 
@@ -1080,9 +1610,9 @@ void DashboardModule::renderStoreSection(GraphicsEngine& gfx, DashboardRuntimeCo
             const i32 covX = rtl ? (card.x + card.w - covSz - 12) : (card.x + 12);
             const ImageData& cov = ctx.textures.getOrQueueCover(
                 it.id, it.artworkPath, it.id.c_str(), pri, sec);
-            gfx.blitArgbImage(Rect{covX, card.y + 12, covSz, covSz},
-                              cov.pixels.data(), cov.width, cov.height, 255);
-            gfx.drawRoundedOutline(Rect{covX, card.y + 12, covSz, covSz}, 6, 1, focused ? pri : border);
+            gfx.blitRoundedArgbImage(Rect{covX, card.y + 12, covSz, covSz}, 8,
+                                     cov.pixels.data(), cov.width, cov.height, 255);
+            gfx.drawRoundedOutline(Rect{covX, card.y + 12, covSz, covSz}, 8, 1, focused ? pri : border);
 
             const i32 txtW = card.w - covSz - 36;
             const i32 txtX = rtl ? (card.x + 12) : (covX + covSz + 12);
@@ -1102,7 +1632,7 @@ void DashboardModule::renderStoreSection(GraphicsEngine& gfx, DashboardRuntimeCo
 
 void DashboardModule::renderStoreDetailModal(GraphicsEngine& gfx, DashboardRuntimeContext& ctx,
                                              const Rect& safe, bool rtl) noexcept {
-    const std::vector<std::size_t> items = ctx.store.queryIndices(m_storeCategory, m_storeSearchQuery);
+    const std::vector<std::size_t>& items = cachedStoreItems(ctx.store);
     if (items.empty() || m_storeSelectedIndex >= items.size()) return;
     const StoreCatalogItem& it = ctx.store.items()[items[m_storeSelectedIndex]];
 
@@ -1143,13 +1673,20 @@ void DashboardModule::renderStoreDetailModal(GraphicsEngine& gfx, DashboardRunti
 
     const Rect btn{modal.x + 24, modal.y + modal.h - 68, modal.w - 48, 46};
     const bool canQueue = it.hasDownloadDelivery();
-    gfx.drawRoundedPanel(btn, 10, canQueue ? Color{14, 34, 62, 230} : Color{22, 24, 36, 220},
-                         canQueue ? pri : sec, canQueue, pri);
-    const std::string btnText = canQueue
-                                    ? ("[X] " + ctx.localization.get("store.action_queue"))
-                                    : ctx.localization.get("store.action_demo_notice");
+    const bool isThemePack = (it.contentType == StoreContentType::ThemePack);
+    gfx.drawRoundedPanel(btn, 10, (canQueue || isThemePack) ? Color{14, 34, 62, 230} : Color{22, 24, 36, 220},
+                         (canQueue || isThemePack) ? pri : sec, (canQueue || isThemePack), pri);
+    std::string btnText = ctx.localization.get("store.action_demo_notice");
+    if (canQueue && isThemePack) {
+        btnText = "[X] " + ctx.localization.get("store.action_queue") +
+                  "   |   [L2] " + ctx.localization.get("store.apply_wallpaper");
+    } else if (canQueue) {
+        btnText = "[X] " + ctx.localization.get("store.action_queue");
+    } else if (isThemePack) {
+        btnText = "[X / L2] " + ctx.localization.get("store.apply_wallpaper");
+    }
     ctx.font.drawString(gfx, Rect{btn.x + 16, btn.y, btn.w - 32, btn.h},
-                        FontSize::Body, canQueue ? textPri : textMut, btnText, rtl);
+                        FontSize::Body, (canQueue || isThemePack) ? textPri : textMut, btnText, rtl);
 }
 
 void DashboardModule::renderFreePlaySection(GraphicsEngine& gfx, DashboardRuntimeContext& ctx,
@@ -1218,9 +1755,9 @@ void DashboardModule::renderFreePlaySection(GraphicsEngine& gfx, DashboardRuntim
             const i32 covX = rtl ? (card.x + card.w - covSz - 12) : (card.x + 12);
             const ImageData& cov = ctx.textures.getOrQueueCover(
                 e.id, e.artworkPath, e.id.c_str(), pri, sec);
-            gfx.blitArgbImage(Rect{covX, card.y + 12, covSz, covSz},
-                              cov.pixels.data(), cov.width, cov.height, 255);
-            gfx.drawRoundedOutline(Rect{covX, card.y + 12, covSz, covSz}, 6, 1, focused ? pri : border);
+            gfx.blitRoundedArgbImage(Rect{covX, card.y + 12, covSz, covSz}, 8,
+                                     cov.pixels.data(), cov.width, cov.height, 255);
+            gfx.drawRoundedOutline(Rect{covX, card.y + 12, covSz, covSz}, 8, 1, focused ? pri : border);
 
             const i32 txtW = card.w - covSz - 36;
             const i32 txtX = rtl ? (card.x + 12) : (covX + covSz + 12);
@@ -1287,10 +1824,12 @@ void DashboardModule::renderLibrarySection(GraphicsEngine& gfx, DashboardRuntime
     const Color textPri = ctx.theme.scaled(th.textPrimary);
     const Color textMut = ctx.theme.scaled(th.textMuted);
 
-    // Filter / Sort Toolbar
+    // Vault Filter / Sort / View Toolbar
     const i32 toolH = hd1080 ? 58 : 44;
     const Rect toolbar{body.x, body.y, body.w, toolH};
     gfx.drawRoundedPanel(toolbar, 10, panelBg, border, false);
+
+    const std::vector<std::size_t>& items = cachedLibraryItems(ctx.library);
 
     const char* filterStr = (m_libFilter == LibraryFilterMode::Favorites) ? "Favorites"
                           : (m_libFilter == LibraryFilterMode::Recent)    ? "Recent"
@@ -1301,7 +1840,20 @@ void DashboardModule::renderLibrarySection(GraphicsEngine& gfx, DashboardRuntime
     std::string statusTxt = std::string("[L2] ") + filterStr +
                             "  |  [Start] " + GameLibrary::regionName(m_libRegion) +
                             "  |  [R2] " + sortStr +
-                            "  |  [Sel] " + (m_libSearchQuery.empty() ? "All" : m_libSearchQuery);
+                            "  |  [Sel] " + (m_libSearchQuery.empty() ? "All" : m_libSearchQuery) +
+                            "  |  " + ctx.localization.get("library.toggle_view_hint") + ": " +
+                            ctx.localization.get(m_libraryCoverflow ? "library.view_coverflow" : "library.view_grid");
+    if (!items.empty()) {
+        char cntBuf[48];
+        const std::size_t dispIdx = (m_librarySelectedIndex < items.size()) ? (m_librarySelectedIndex + 1) : items.size();
+        std::snprintf(cntBuf, sizeof(cntBuf), "  |  [%zu/%zu]", dispIdx, items.size());
+        statusTxt += cntBuf;
+    }
+    if (!ctx.library.mergedSources().empty()) {
+        char mBuf[48];
+        std::snprintf(mBuf, sizeof(mBuf), "  +%zu Merged", ctx.library.mergedSources().size());
+        statusTxt += mBuf;
+    }
     if (ctx.library.isScanning()) {
         char scanBuf[48];
         std::snprintf(scanBuf, sizeof(scanBuf), "  |  Scanning %zu/%zu",
@@ -1310,9 +1862,6 @@ void DashboardModule::renderLibrarySection(GraphicsEngine& gfx, DashboardRuntime
     }
     ctx.font.drawString(gfx, Rect{toolbar.x + 16, toolbar.y, toolbar.w - 32, toolH},
                         FontSize::Small, pri, statusTxt, rtl);
-
-    const std::vector<std::size_t> items = ctx.library.queryIndices(
-        m_libFilter, m_libRegion, m_libSearchQuery, m_libSort);
 
     const i32 gridY = toolbar.y + toolH + 14;
     const i32 gridH = body.y + body.h - gridY;
@@ -1330,6 +1879,11 @@ void DashboardModule::renderLibrarySection(GraphicsEngine& gfx, DashboardRuntime
         return;
     }
 
+    if (m_libraryCoverflow) {
+        renderLibraryCoverflow(gfx, ctx, Rect{body.x, gridY, body.w, gridH}, items, rtl);
+        return;
+    }
+
     constexpr std::size_t kCols = 3;
     const i32 gap = hd1080 ? 16 : 12;
     const i32 cardW = (body.w - static_cast<i32>(kCols - 1) * gap) / static_cast<i32>(kCols);
@@ -1344,25 +1898,28 @@ void DashboardModule::renderLibrarySection(GraphicsEngine& gfx, DashboardRuntime
             if (itemPos >= items.size()) break;
             const LibraryGame& g = ctx.library.games()[items[itemPos]];
             const std::size_t visCol = rtl ? (kCols - 1 - col) : col;
+            const bool focused = (m_focusZone == FocusZone::Content) && (itemPos == m_librarySelectedIndex);
             const Rect card{
                 body.x + static_cast<i32>(visCol) * (cardW + gap),
-                gridY + static_cast<i32>(row) * (cardH + gap),
+                gridY + static_cast<i32>(row) * (cardH + gap) + (focused ? -4 : 0),
                 cardW,
                 cardH
             };
-            const bool focused = (m_focusZone == FocusZone::Content) && (itemPos == m_librarySelectedIndex);
             Color glow = pri;
-            glow.a = ctx.ui.animatedFocusAlpha(155);
+            glow.a = ctx.ui.animatedFocusAlpha(160);
+            if (focused) {
+                gfx.drawDropShadow(card, 12, 8, 90);
+            }
             gfx.drawRoundedPanel(card, 12, focused ? activeBg : panelBg,
                                  focused ? pri : border, focused, glow);
 
-            const i32 covSize = hd1080 ? 88 : 60;
+            const i32 covSize = hd1080 ? 92 : 62;
             const i32 covX = rtl ? (card.x + card.w - covSize - 14) : (card.x + 14);
             const ImageData& cov = ctx.textures.getOrQueueCover(
                 g.titleId, g.coverPath, g.titleId.c_str(), pri, sec);
-            gfx.blitArgbImage(Rect{covX, card.y + 14, covSize, covSize},
-                              cov.pixels.data(), cov.width, cov.height, 255);
-            gfx.drawRoundedOutline(Rect{covX, card.y + 14, covSize, covSize}, 6, 1,
+            gfx.blitRoundedArgbImage(Rect{covX, card.y + 14, covSize, covSize}, 8,
+                                     cov.pixels.data(), cov.width, cov.height, 255);
+            gfx.drawRoundedOutline(Rect{covX, card.y + 14, covSize, covSize}, 8, 1,
                                    focused ? pri : border);
 
             const i32 txtW = card.w - covSize - 40;
@@ -1387,6 +1944,81 @@ void DashboardModule::renderLibrarySection(GraphicsEngine& gfx, DashboardRuntime
             }
         }
     }
+}
+
+void DashboardModule::renderLibraryCoverflow(GraphicsEngine& gfx, DashboardRuntimeContext& ctx,
+                                             const Rect& gridArea, const std::vector<std::size_t>& items,
+                                             bool rtl) noexcept {
+    if (items.empty()) return;
+
+    const ThemeConfig& th = ctx.theme.config();
+    const bool hd1080 = gfx.display().is1080p;
+    const Color panelBg = mixPanelColor(th.panelBg, th.brightnessPercent);
+    const Color activeBg = mixPanelColor(th.panelActiveBg, th.brightnessPercent);
+    const Color pri = ctx.theme.scaled(th.primary);
+    const Color sec = ctx.theme.scaled(th.secondary);
+    const Color border = ctx.theme.scaled(th.borderDim);
+    const Color textPri = ctx.theme.scaled(th.textPrimary);
+
+    const std::size_t centerIdx = (m_librarySelectedIndex < items.size()) ? m_librarySelectedIndex : 0;
+    const i32 bannerH = hd1080 ? 116 : 86;
+    const i32 stageH = gridArea.h - bannerH - 12;
+    const i32 centerSize = std::min(stageH - 24, hd1080 ? 310 : 210);
+    const i32 centerX = gridArea.x + (gridArea.w - centerSize) / 2;
+    const i32 centerY = gridArea.y + (stageH - centerSize) / 2;
+
+    // Render outer-to-inner so center cover draws cleanly on top
+    const int offsets[5] = {-2, 2, -1, 1, 0};
+    for (int k = 0; k < 5; ++k) {
+        const int rel = offsets[k];
+        const long long signedIdx = static_cast<long long>(centerIdx) + rel;
+        if (signedIdx < 0 || static_cast<std::size_t>(signedIdx) >= items.size()) continue;
+
+        const std::size_t itemPos = static_cast<std::size_t>(signedIdx);
+        const LibraryGame& g = ctx.library.games()[items[itemPos]];
+        const float animDiff = static_cast<float>(itemPos) - m_coverflowAnimX;
+        const float absDiff = (animDiff < 0.0f) ? -animDiff : animDiff;
+        const float dirMul = rtl ? -1.0f : 1.0f;
+
+        const i32 scalePct = (rel == 0) ? 100 : ((absDiff < 1.5f) ? 74 : 56);
+        const i32 sz = std::max(48, (centerSize * scalePct) / 100);
+        const i32 stride = hd1080 ? 280 : 190;
+        const i32 cx = gridArea.x + gridArea.w / 2 + static_cast<i32>(animDiff * dirMul * static_cast<float>(stride));
+        const i32 cy = centerY + (centerSize - sz) / 2 - ((rel == 0 && m_focusZone == FocusZone::Content) ? 6 : 0);
+        const Rect covR{cx - sz / 2, cy, sz, sz};
+
+        const bool isCenter = (rel == 0);
+        const bool focused = isCenter && (m_focusZone == FocusZone::Content);
+        const ImageData& cov = ctx.textures.getOrQueueCover(
+            g.titleId, g.coverPath, g.titleId.c_str(), pri, sec);
+
+        if (isCenter) {
+            gfx.drawDropShadow(covR, 14, 14, 110);
+        }
+        const u8 alpha = isCenter ? 255 : ((absDiff < 1.5f) ? 205 : 140);
+        gfx.blitRoundedArgbImage(covR, isCenter ? 12 : 8, cov.pixels.data(), cov.width, cov.height, alpha);
+        gfx.drawRoundedOutline(covR, isCenter ? 12 : 8, focused ? 2 : 1, focused ? pri : border);
+        if (isCenter) {
+            (void)centerX;
+        }
+    }
+
+    // Bottom Game Metadata Banner (OmniDash / multiMAN style)
+    const LibraryGame& sel = ctx.library.games()[items[centerIdx]];
+    const Rect banner{gridArea.x, gridArea.y + stageH + 12, gridArea.w, bannerH};
+    Color glow = pri;
+    glow.a = ctx.ui.animatedFocusAlpha(140);
+    gfx.drawRoundedPanel(banner, 14, (m_focusZone == FocusZone::Content) ? activeBg : panelBg,
+                         (m_focusZone == FocusZone::Content) ? pri : border,
+                         m_focusZone == FocusZone::Content, glow);
+
+    ctx.font.drawString(gfx, Rect{banner.x + 22, banner.y + 12, banner.w - 44, hd1080 ? 40 : 32},
+                        FontSize::Heading, textPri, sel.title, rtl);
+    const std::string sub = sel.titleId + "  ·  " + GameLibrary::regionName(sel.region) +
+                            "  ·  " + GameLibrary::formatSizeHuman(sel.sizeBytes) +
+                            "  ·  " + sel.locationLabel;
+    ctx.font.drawString(gfx, Rect{banner.x + 22, banner.y + (hd1080 ? 60 : 46), banner.w - 44, 28},
+                        FontSize::Body, pri, sub, rtl);
 }
 
 void DashboardModule::renderPkgCenterSection(GraphicsEngine& gfx, DashboardRuntimeContext& ctx,
@@ -1599,6 +2231,115 @@ void DashboardModule::renderPkgOperationModal(GraphicsEngine& gfx, DashboardRunt
                         FontSize::Body, textPri, footer, rtl);
 }
 
+void DashboardModule::renderDownloadsSection(GraphicsEngine& gfx, DashboardRuntimeContext& ctx,
+                                             const Rect& body, bool rtl) noexcept {
+    const ThemeConfig& th = ctx.theme.config();
+    const bool hd1080 = gfx.display().is1080p;
+    const Color panelBg = mixPanelColor(th.panelBg, th.brightnessPercent);
+    const Color activeBg = mixPanelColor(th.panelActiveBg, th.brightnessPercent);
+    const Color pri = ctx.theme.scaled(th.primary);
+    const Color sec = ctx.theme.scaled(th.secondary);
+    const Color border = ctx.theme.scaled(th.borderDim);
+    const Color textPri = ctx.theme.scaled(th.textPrimary);
+    const Color textMut = ctx.theme.scaled(th.textMuted);
+
+    const i32 toolH = hd1080 ? 54 : 42;
+    const Rect toolbar{body.x, body.y, body.w, toolH};
+    gfx.drawRoundedPanel(toolbar, 10, panelBg, border, false);
+
+    char speedBuf[48];
+    const u32 spd = ctx.downloads.aggregateSpeedBytesPerSec();
+    if (spd >= 1024u * 1024u) {
+        std::snprintf(speedBuf, sizeof(speedBuf), "%.1f MB/s", static_cast<double>(spd) / (1024.0 * 1024.0));
+    } else if (spd >= 1024u) {
+        std::snprintf(speedBuf, sizeof(speedBuf), "%u KB/s", spd / 1024u);
+    } else {
+        std::snprintf(speedBuf, sizeof(speedBuf), "%u B/s", spd);
+    }
+
+    const std::string toolLine = ctx.localization.get("download.speed_label") + ": " + speedBuf +
+                                 "  |  [X] " + ctx.localization.get("download.action_pause") + "/" +
+                                 ctx.localization.get("download.action_resume") +
+                                 "  |  [R2] " + ctx.localization.get("download.action_retry") +
+                                 "  |  [L2] " + ctx.localization.get("download.action_cancel") +
+                                 "  |  [Sel] " + ctx.localization.get("download.action_clear");
+    ctx.font.drawString(gfx, Rect{toolbar.x + 16, toolbar.y, toolbar.w - 32, toolH},
+                        FontSize::Small, pri, toolLine, rtl);
+
+    const i32 gap = hd1080 ? 12 : 8;
+    const i32 infoH = hd1080 ? 40 : 30;
+    const Rect infoBar{body.x, toolbar.y + toolH + gap, body.w, infoH};
+    gfx.drawRoundedPanel(infoBar, 8, Color{10, 16, 32, 200}, border, false);
+    const std::string netStatus = ctx.localization.get(ctx.network.statusLocKey());
+    const std::string bannerLine = netStatus + "  |  " + ctx.localization.get("download.resume_206") +
+                                   "  |  " + ctx.localization.get("download.bg_notice");
+    ctx.font.drawString(gfx, Rect{infoBar.x + 14, infoBar.y, infoBar.w - 28, infoH},
+                        FontSize::Small, textMut, bannerLine, rtl);
+
+    const i32 listY = infoBar.y + infoH + gap;
+    const i32 listH = body.y + body.h - listY;
+    const auto& jobs = ctx.downloads.jobs();
+
+    if (jobs.empty()) {
+        const Rect emptyBox{body.x, listY, body.w, listH};
+        gfx.drawRoundedPanel(emptyBox, 12, panelBg, border, m_focusZone == FocusZone::Content);
+        ctx.font.drawString(gfx, Rect{emptyBox.x + 24, emptyBox.y + 34, emptyBox.w - 48, 36},
+                            FontSize::Heading, textPri, ctx.localization.get("download.empty_title"), rtl);
+        ctx.font.drawString(gfx, Rect{emptyBox.x + 24, emptyBox.y + 80, emptyBox.w - 48, 44},
+                            FontSize::Body, textMut, ctx.localization.get("download.empty_desc"), rtl);
+        return;
+    }
+
+    const i32 rowH = hd1080 ? 96 : 70;
+    const i32 rowGap = hd1080 ? 10 : 6;
+    const std::size_t visibleRows = static_cast<std::size_t>(std::max(1, listH / (rowH + rowGap)));
+    const std::size_t startRow = (m_downloadSelectedIndex >= visibleRows)
+                                     ? (m_downloadSelectedIndex - visibleRows + 1)
+                                     : 0;
+
+    for (std::size_t r = 0; r < visibleRows; ++r) {
+        const std::size_t pos = startRow + r;
+        if (pos >= jobs.size()) break;
+        const DownloadJob& j = jobs[pos];
+        const bool focused = (m_focusZone == FocusZone::Content) && (pos == m_downloadSelectedIndex);
+        const Rect card{body.x, listY + static_cast<i32>(r) * (rowH + rowGap), body.w, rowH};
+        Color glow = pri;
+        glow.a = ctx.ui.animatedFocusAlpha(150);
+        gfx.drawRoundedPanel(card, 10, focused ? activeBg : panelBg,
+                             focused ? pri : border, focused, glow);
+
+        const i32 iconSz = hd1080 ? 34 : 24;
+        const i32 iconX = rtl ? (card.x + card.w - iconSz - 14) : (card.x + 14);
+        const Color stCol = (j.state == DownloadState::Completed) ? Color{52, 211, 153, 255}
+                          : (j.state == DownloadState::Failed)    ? Color{244, 63, 94, 255}
+                          : (j.state == DownloadState::Paused)    ? sec
+                                                                  : pri;
+        ctx.ui.drawIcon(gfx, Rect{iconX, card.y + (rowH - iconSz) / 2, iconSz, iconSz},
+                        IconId::Downloads, stCol);
+
+        const i32 txW = card.w - iconSz - 48;
+        const i32 txX = rtl ? (card.x + 14) : (iconX + iconSz + 14);
+        ctx.font.drawString(gfx, Rect{txX, card.y + 8, txW, 28},
+                            FontSize::Body, textPri,
+                            "[" + j.categoryTag + "] " + j.title, rtl);
+
+        const u8 pct = j.progressPercent();
+        char metaBuf[160];
+        std::snprintf(metaBuf, sizeof(metaBuf), "%s  |  %u%%  |  %s / %s%s",
+                      ctx.localization.get(DownloadQueue::stateLocKey(j.state)).c_str(),
+                      static_cast<unsigned>(pct),
+                      GameLibrary::formatSizeHuman(j.downloadedBytes).c_str(),
+                      GameLibrary::formatSizeHuman(j.totalBytes > 0 ? j.totalBytes : j.expectedSizeBytes).c_str(),
+                      j.interruptedByDisconnect ? "  |  [206 Auto-Resume]"
+                                                : (j.resumedFromPartial ? "  |  [206 Resumed]" : ""));
+        ctx.font.drawString(gfx, Rect{txX, card.y + 38, txW, 22},
+                            FontSize::Small, stCol, metaBuf, rtl);
+
+        const Rect barR{txX, card.y + rowH - (hd1080 ? 22 : 16), txW, hd1080 ? 12 : 9};
+        ctx.ui.drawProgressBar(gfx, barR, pct, stCol, Color{18, 24, 44, 255}, border);
+    }
+}
+
 void DashboardModule::renderSystemSection(GraphicsEngine& gfx, DashboardRuntimeContext& ctx,
                                           const Rect& body, bool rtl) noexcept {
     const ThemeConfig& th = ctx.theme.config();
@@ -1766,27 +2507,59 @@ void DashboardModule::renderBottomBar(GraphicsEngine& gfx, DashboardRuntimeConte
                                     const Rect& safe, bool rtl) noexcept {
     const ThemeConfig& th = ctx.theme.config();
     const bool hd1080 = gfx.display().is1080p;
-    const i32 h = hd1080 ? 52 : 40;
+    const i32 h = hd1080 ? 54 : 42;
     const Color panelBg = mixPanelColor(th.panelBg, th.brightnessPercent);
     const Color border = ctx.theme.scaled(th.borderDim);
     const Color pri = ctx.theme.scaled(th.primary);
+    const Color textPri = ctx.theme.scaled(th.textPrimary);
     const Color textMut = ctx.theme.scaled(th.textMuted);
 
     const Rect bar{safe.x, safe.y + safe.h - h, safe.w, h};
-    gfx.drawRoundedPanel(bar, 10, panelBg, border, false);
+    gfx.drawRoundedPanel(bar, 12, panelBg, border, false);
+
+    // Colorful OmniDash PlayStation DualShock 3 prompt pills
+    struct PromptDef {
+        const char* glyph;
+        const char* locKey;
+        Color accent;
+    };
+    const PromptDef prompts[6] = {
+        {"X", "controls.cross", Color{74, 168, 255, 255}},
+        {"O", "controls.circle", Color{244, 63, 94, 255}},
+        {"^", "controls.triangle", Color{52, 211, 153, 255}},
+        {"[]", "controls.square", Color{236, 72, 153, 255}},
+        {"L1/R1", "controls.shoulders", pri},
+        {"R3", "library.view_coverflow", Color{168, 85, 247, 255}}
+    };
+    const int promptCount = (m_section == DashboardSection::MyGames) ? 6 : 5;
+    const i32 pillH = hd1080 ? 26 : 20;
+    const i32 pillY = bar.y + (h - pillH) / 2;
+    i32 curX = rtl ? (bar.x + bar.w - 16) : (bar.x + 16);
+
+    for (int i = 0; i < promptCount; ++i) {
+        const i32 pw = (i == 4) ? (hd1080 ? 54 : 44) : (hd1080 ? 28 : 22);
+        const i32 lw = hd1080 ? 116 : 86;
+        if (rtl) {
+            const Rect pr{curX - pw, pillY, pw, pillH};
+            ctx.ui.drawPsButtonPill(gfx, ctx.font, pr, prompts[i].glyph, prompts[i].accent, Color{14, 18, 36, 230});
+            ctx.font.drawString(gfx, Rect{pr.x - lw - 6, bar.y, lw, h}, FontSize::Small,
+                                textPri, ctx.localization.get(prompts[i].locKey), true, TextAlign::Right);
+            curX = pr.x - lw - 18;
+        } else {
+            const Rect pr{curX, pillY, pw, pillH};
+            ctx.ui.drawPsButtonPill(gfx, ctx.font, pr, prompts[i].glyph, prompts[i].accent, Color{14, 18, 36, 230});
+            ctx.font.drawString(gfx, Rect{pr.x + pw + 6, bar.y, lw, h}, FontSize::Small,
+                                textPri, ctx.localization.get(prompts[i].locKey), false, TextAlign::Left);
+            curX = pr.x + pw + lw + 16;
+        }
+    }
 
     char perfBuf[64];
-    std::snprintf(perfBuf, sizeof(perfBuf), "%.1f ms", ctx.lastFrameMs);
-    const std::string hints = "[X] " + ctx.localization.get("controls.cross") +
-                              "   [O] " + ctx.localization.get("controls.circle") +
-                              "   [Tri] " + ctx.localization.get("controls.triangle") +
-                              "   [Sq] " + ctx.localization.get("controls.square") +
-                              "   [L1/R1] " + ctx.localization.get("controls.shoulders") +
-                              "   |   " + perfBuf;
-
-    ctx.font.drawString(gfx, Rect{bar.x + 18, bar.y, bar.w - 36, h},
-                        FontSize::Small, textMut, hints, rtl);
-    (void)pri;
+    std::snprintf(perfBuf, sizeof(perfBuf), "RSX %.1f ms", ctx.lastFrameMs);
+    const i32 perfW = hd1080 ? 130 : 100;
+    const i32 perfX = rtl ? (bar.x + 14) : (bar.x + bar.w - perfW - 14);
+    ctx.font.drawString(gfx, Rect{perfX, bar.y, perfW, h}, FontSize::Small, textMut,
+                        perfBuf, rtl, rtl ? TextAlign::Left : TextAlign::Right);
 }
 
 void DashboardModule::renderContextMenu(GraphicsEngine& gfx, DashboardRuntimeContext& ctx,

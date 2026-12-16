@@ -6,6 +6,7 @@
   },
   "app": {
     "title": "NEXUS",
+    "ultimate_badge": "ULTIMATE",
     "subtitle": "ULTIMATE PS3 ECOSYSTEM",
     "foundation_badge": "RSX + PSL1GHT Native Core",
     "env_label": "Runtime Environment",
@@ -25,6 +26,9 @@
     "user_placeholder": "Local User (Guest)"
   },
   "nav": {
+    "cat_main": "MAIN",
+    "cat_library": "LIBRARY & MEDIA",
+    "cat_tools": "PS3 TOOLS",
     "home": "Home",
     "store": "Store",
     "free_play": "Free Play",
@@ -38,6 +42,10 @@
   },
   "home": {
     "featured": "FEATURED GAME",
+    "resume_eyebrow": "RESUME PLAYING",
+    "shelf_title": "PLAYABLE COLLECTION",
+    "cta_open": "Open Collection",
+    "cta_scan": "Scan PS3 Drives",
     "no_games_title": "No Installed Games Detected Yet",
     "no_games_desc": "Open My Games or press Scan Library to scan HDD0 and USB000 game paths.",
     "action_scan": "Scan Library",
@@ -51,7 +59,18 @@
   },
   "library": {
     "empty_title": "Your Game Library Is Empty",
-    "empty_desc": "Press [X] to scan configured PS3 directories for PS3_GAME/PARAM.SFO or ISO titles."
+    "empty_desc": "Press [X] to scan configured PS3 directories for PS3_GAME/PARAM.SFO or ISO titles.",
+    "view_grid": "Vault Grid",
+    "view_coverflow": "Coverflow",
+    "toggle_view_hint": "[R3] View",
+    "merged_sources": "Merged Sources",
+    "page_counter": "Page"
+  },
+  "toast": {
+    "theme_updated": "Theme preset updated",
+    "lang_updated": "Language & layout updated",
+    "scan_started": "Scanning HDD0 & USB drives...",
+    "pkg_scan": "Rescanning .pkg storage..."
   },
   "system": {
     "model": "Console Model",
@@ -144,6 +163,8 @@
     "cat_utilities": "Utilities",
     "cat_themes": "Themes",
     "cat_demo": "Demonstration",
+    "cat_apps": "Apps & Utilities",
+    "cat_wallpapers": "Wallpapers & Themes",
     "avail_remote": "Remote Available",
     "avail_demo": "Local [DEMO] Metadata",
     "avail_offline": "Offline Unavailable",
@@ -166,6 +187,8 @@
     "action_queue": "Queue Verified Download",
     "action_demo_notice": "Demo Metadata Only - No Package URL",
     "action_refresh": "Refresh Catalog",
+    "apply_wallpaper": "Apply Wallpaper & Theme",
+    "wallpaper_applied": "Wallpaper & Neon Theme Applied",
     "detail_title": "Catalog Item Details",
     "version": "Version",
     "compat": "Compatibility",
@@ -200,7 +223,18 @@
     "state_verifying": "Verifying SHA-256",
     "state_completed": "Verified Ready",
     "state_cancelled": "Cancelled",
-    "state_failed": "Failed"
+    "state_failed": "Failed",
+    "empty_title": "Download Queue Is Empty",
+    "empty_desc": "Queue verified packages or packs from NEXUS Store. Interrupted transfers resume automatically via HTTP 206.",
+    "speed_label": "Speed",
+    "resume_206": "HTTP 206 Resume",
+    "auto_resume": "Auto-Resume Ready",
+    "action_pause": "Pause",
+    "action_resume": "Resume",
+    "action_retry": "Retry",
+    "action_cancel": "Cancel",
+    "action_clear": "Clear Done",
+    "bg_notice": "Background downloads continue inside NEXUS and save .part progress across restarts."
   },
   "compat": {
     "matrix_title": "CFW / HEN Runtime Capability Matrix",

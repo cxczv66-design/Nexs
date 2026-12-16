@@ -327,7 +327,7 @@ Result CatalogJsonParser::parseStoreCatalog(const std::string& jsonText,
     if (jsonText.size() > kMaxCatalogJsonBytes) {
         if (log) {
             log->push(ErrorSeverity::Warning, ErrorCode::IoTooLarge,
-                      "store", "Catalog JSON exceeded 256 KiB limit.");
+                      "store", "Catalog JSON exceeded 4 MiB limit.");
         }
         return Result::fail(ErrorCode::IoTooLarge);
     }
@@ -358,7 +358,7 @@ Result CatalogJsonParser::parseStoreCatalog(const std::string& jsonText,
                         if (outDoc.items.size() >= kMaxCatalogItems) {
                             if (log) {
                                 log->push(ErrorSeverity::Warning, ErrorCode::IoTooLarge,
-                                          "store", "Catalog exceeded max 64 item cap.");
+                                          "store", "Catalog exceeded max 4096 item cap.");
                             }
                             outDoc = StoreCatalogDocument{};
                             return Result::fail(ErrorCode::IoTooLarge);

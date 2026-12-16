@@ -59,6 +59,7 @@ public:
     const DownloadQueue& downloads() const noexcept { return m_downloads; }
     DownloadQueue& mutableDownloads() noexcept { return m_downloads; }
     const GameLibrary& library() const noexcept { return m_library; }
+    GameLibrary& mutableLibrary() noexcept { return m_library; }
     const SystemCenter& systemCenter() const noexcept { return m_systemCenter; }
     const DashboardModule& dashboard() const noexcept { return m_dashboard; }
     DashboardModule& mutableDashboard() noexcept { return m_dashboard; }

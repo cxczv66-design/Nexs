@@ -6,6 +6,7 @@
   },
   "app": {
     "title": "NEXUS",
+    "ultimate_badge": "ألتيميت",
     "subtitle": "منظومة بلايستيشن 3 المتكاملة",
     "foundation_badge": "نواة RSX و PSL1GHT الأصلية",
     "env_label": "بيئة التشغيل",
@@ -25,6 +26,9 @@
     "user_placeholder": "مستخدم محلي (ضيف)"
   },
   "nav": {
+    "cat_main": "الرئيسية",
+    "cat_library": "المكتبة والوسائط",
+    "cat_tools": "أدوات PS3",
     "home": "الرئيسية",
     "store": "المتجر",
     "free_play": "اللعب الحر",
@@ -38,6 +42,10 @@
   },
   "home": {
     "featured": "اللعبة المميزة",
+    "resume_eyebrow": "متابعة اللعب",
+    "shelf_title": "مجموعة الألعاب المتاحة",
+    "cta_open": "فتح المكتبة",
+    "cta_scan": "فحص أقراص PS3",
     "no_games_title": "لم يتم العثور على ألعاب مثبتة بعد",
     "no_games_desc": "افتح ألعابي أو اختر فحص المكتبة لمسح مسارات HDD0 و USB000.",
     "action_scan": "فحص المكتبة",
@@ -51,7 +59,18 @@
   },
   "library": {
     "empty_title": "مكتبة الألعاب فارغة",
-    "empty_desc": "اضغط [X] لفحص مجلدات PS3 بحثاً عن ملفات PARAM.SFO أو ISO."
+    "empty_desc": "اضغط [X] لفحص مجلدات PS3 بحثاً عن ملفات PARAM.SFO أو ISO.",
+    "view_grid": "شبكة Vault",
+    "view_coverflow": "عرض الأغلفة",
+    "toggle_view_hint": "[R3] العرض",
+    "merged_sources": "المصادر المدمجة",
+    "page_counter": "الصفحة"
+  },
+  "toast": {
+    "theme_updated": "تم تحديث السمة النشطة",
+    "lang_updated": "تم تبديل اللغة والاتجاه",
+    "scan_started": "جاري فحص HDD0 و USB...",
+    "pkg_scan": "جاري إعادة فحص حزم PKG..."
   },
   "system": {
     "model": "طراز الجهاز",
@@ -144,6 +163,8 @@
     "cat_utilities": "أدوات مساعدة",
     "cat_themes": "سمات",
     "cat_demo": "عرض تجريبي",
+    "cat_apps": "تطبيقات وأدوات",
+    "cat_wallpapers": "خلفيات وسمات",
     "avail_remote": "متاح عبر الشبكة",
     "avail_demo": "بيانات [تجريبي] محلية",
     "avail_offline": "غير متاح بدون اتصال",
@@ -166,6 +187,8 @@
     "action_queue": "إضافة لقائمة التنزيل",
     "action_demo_notice": "بيانات تجريبية فقط - لا يوجد رابط تنزيل",
     "action_refresh": "تحديث الكتالوج",
+    "apply_wallpaper": "تطبيق الخلفية والسمة",
+    "wallpaper_applied": "تم تطبيق الخلفية والسمة بنجاح",
     "detail_title": "تفاصيل العنصر",
     "version": "الإصدار",
     "compat": "التوافق",
@@ -200,7 +223,18 @@
     "state_verifying": "التحقق من SHA-256",
     "state_completed": "مكتمل وموثق",
     "state_cancelled": "ملغى",
-    "state_failed": "فشل"
+    "state_failed": "فشل",
+    "empty_title": "قائمة التنزيلات فارغة",
+    "empty_desc": "أضف حزماً موثقة من متجر NEXUS. يتم استئناف التحميلات المنقطعة تلقائياً عبر HTTP 206.",
+    "speed_label": "السرعة",
+    "resume_206": "استئناف HTTP 206",
+    "auto_resume": "استئناف تلقائي جاهز",
+    "action_pause": "إيقاف مؤقت",
+    "action_resume": "استئناف",
+    "action_retry": "إعادة المحاولة",
+    "action_cancel": "إلغاء",
+    "action_clear": "مسح المكتمل",
+    "bg_notice": "تستمر التنزيلات في الخلفية داخل NEXUS مع حفظ ملف .part عبر إعادة التشغيل."
   },
   "compat": {
     "matrix_title": "مصفوفة قدرات بيئة CFW / HEN",

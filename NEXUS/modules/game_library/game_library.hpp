@@ -3,6 +3,7 @@
 #include "../../source/core/nexus_database.hpp"
 #include "../../source/core/nexus_types.hpp"
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace nexus {
@@ -34,9 +35,12 @@ enum class LibraryFilterMode : u8 {
 struct LibraryGame {
     std::string titleId;
     std::string title;
+    std::string titleLower;
+    std::string titleIdLower;
     std::string path;
     std::string coverPath;
     std::string locationLabel;
+    std::string catalogTag;
     GameSource source{GameSource::Unknown};
     GameRegion region{GameRegion::Unknown};
     u64 sizeBytes{0};
@@ -62,25 +66,49 @@ struct UserGamePref {
     u32 playCount{0};
 };
 
+struct LibraryMergeSummary {
+    std::string sourceTag;
+    std::size_t addedCount{0};
+    std::size_t mergedCount{0};
+};
+
 class GameLibrary {
 public:
+    static constexpr std::size_t kMaxEntriesPerRoot = 8192u;
+    static constexpr std::size_t kMaxTotalGames = 16384u;
+    static constexpr std::size_t kMaxManifestJsonBytes = 4u * 1024u * 1024u;
+
     GameLibrary() noexcept;
 
     void setScanRoots(const std::vector<std::string>& roots);
     const std::vector<std::string>& scanRoots() const noexcept { return m_scanRoots; }
 
-    // Non-blocking incremental scan (never freezes UI loop)
+    // Non-blocking incremental scan (never freezes UI loop, scales to multi-drive libraries)
     void beginScan(ErrorLog* log = nullptr);
-    bool stepScan(std::size_t maxEntriesPerFrame = 4, ErrorLog* log = nullptr);
+    bool stepScan(std::size_t maxEntriesPerFrame = 16, ErrorLog* log = nullptr);
     void cancelScan(ErrorLog* log = nullptr) noexcept;
     bool isScanning() const noexcept { return m_scanning; }
     std::size_t scanProcessed() const noexcept { return m_scanProcessed; }
     std::size_t scanTotal() const noexcept { return m_scanTotal; }
 
+    // Bulk merge external JSON game libraries (items[] or games[]) with O(1) Title ID deduplication
+    Result mergeManifestJson(const std::string& jsonText,
+                             const std::string& sourceTag,
+                             LibraryMergeSummary& outSummary,
+                             ErrorLog* log = nullptr);
+    Result mergeManifestFile(const StorageEngine& storage,
+                             const char* path,
+                             const std::string& sourceTag,
+                             LibraryMergeSummary& outSummary,
+                             ErrorLog* log = nullptr);
+    const std::vector<LibraryMergeSummary>& mergedSources() const noexcept { return m_mergedSources; }
+    void clearMergedEntries();
+
     const std::vector<LibraryGame>& games() const noexcept { return m_games; }
     std::size_t duplicateEntriesMerged() const noexcept { return m_duplicatesMerged; }
+    u64 dataRevision() const noexcept { return m_revision; }
 
-    // Querying: filter + region + title/ID search + sort
+    // Fast O(N log N) zero-allocation query using precomputed lowercase keys
     std::vector<std::size_t> queryIndices(LibraryFilterMode filter,
                                           GameRegion regionFilter,
                                           const std::string& searchQuery,
@@ -89,7 +117,7 @@ public:
     bool toggleFavorite(const std::string& titleId);
     bool markPlayed(const std::string& titleId, u64 epochSeconds);
 
-    // Local metadata cache + user preferences persistence
+    // Local metadata cache + user preferences persistence (supports up to 8 MiB caches)
     Result loadCache(const StorageEngine& storage, const char* path, ErrorLog* log = nullptr);
     Result saveCache(const StorageEngine& storage, const char* path, ErrorLog* log = nullptr) const;
     Result loadUserPrefs(const StorageEngine& storage, const char* path, ErrorLog* log = nullptr);
@@ -101,6 +129,8 @@ public:
     static std::string formatSizeHuman(u64 bytes);
 
 private:
+    void rebuildLookupMaps();
+    void upsertGame(LibraryGame&& game);
     void applyUserPrefsToGames();
     bool extractTitleIdFromString(const std::string& text, std::string& outId) const;
     void ingestCandidate(const ScanCandidate& cand, ErrorLog* log);
@@ -109,11 +139,15 @@ private:
     std::vector<std::string> m_scanRoots;
     std::vector<ScanCandidate> m_pending;
     std::vector<LibraryGame> m_games;
+    std::unordered_map<std::string, std::size_t> m_indexByTitleId;
+    std::unordered_map<std::string, std::size_t> m_indexByPath;
     std::vector<UserGamePref> m_prefs;
+    std::vector<LibraryMergeSummary> m_mergedSources;
     bool m_scanning{false};
     std::size_t m_scanProcessed{0};
     std::size_t m_scanTotal{0};
     std::size_t m_duplicatesMerged{0};
+    u64 m_revision{1};
 };
 
 } // namespace nexus

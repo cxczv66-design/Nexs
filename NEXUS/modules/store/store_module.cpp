@@ -8,21 +8,30 @@ namespace nexus {
 
 namespace {
 
+inline char lowerAsciiChar(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
 std::string toLowerAscii(const std::string& s) {
     std::string out = s;
     for (char& ch : out) {
-        if (ch >= 'A' && ch <= 'Z') {
-            ch = static_cast<char>(ch - 'A' + 'a');
-        }
+        ch = lowerAsciiChar(ch);
     }
     return out;
 }
 
-bool containsCaseInsensitive(const std::string& haystack, const std::string& needle) {
-    if (needle.empty()) return true;
-    const std::string h = toLowerAscii(haystack);
-    const std::string n = toLowerAscii(needle);
-    return h.find(n) != std::string::npos;
+bool containsCaseInsensitive(const std::string& haystack, const std::string& needleLower) noexcept {
+    if (needleLower.empty()) return true;
+    if (haystack.size() < needleLower.size()) return false;
+    const std::size_t limit = haystack.size() - needleLower.size();
+    for (std::size_t i = 0; i <= limit; ++i) {
+        std::size_t j = 0;
+        while (j < needleLower.size() && lowerAsciiChar(haystack[i + j]) == needleLower[j]) {
+            ++j;
+        }
+        if (j == needleLower.size()) return true;
+    }
+    return false;
 }
 
 bool matchesCategory(const StoreCatalogItem& item, StoreCategoryFilter cat) {
@@ -59,9 +68,22 @@ std::string sanitizeFileToken(const std::string& id) {
 
 } // namespace
 
+void StoreModule::rebuildIdMap() {
+    m_indexById.clear();
+    m_indexById.reserve(m_doc.items.size());
+    for (std::size_t i = 0; i < m_doc.items.size(); ++i) {
+        if (!m_doc.items[i].id.empty()) {
+            m_indexById[toLowerAscii(m_doc.items[i].id)] = i;
+        }
+    }
+}
+
 Result StoreModule::loadLocalDemo(const StorageEngine& storage, ErrorLog* log) noexcept {
     LocalDemoCatalogProvider provider(storage, "assets/catalog/demo_store.json");
     const Result res = provider.loadCatalog(m_doc, log);
+    m_mergedSources.clear();
+    rebuildIdMap();
+    ++m_revision;
     m_syncState = StoreSyncState::LocalDemoReady;
     m_lastError = res.code;
     m_statusMessage = "Loaded local [DEMO] metadata catalog";
@@ -78,11 +100,88 @@ Result StoreModule::loadFromJson(const std::string& jsonText,
         return res;
     }
     m_doc = parsed;
+    m_mergedSources.clear();
+    rebuildIdMap();
+    ++m_revision;
     m_syncState = (defaultOrigin == CatalogOrigin::RemoteAuthorized)
                       ? StoreSyncState::RemoteReady
                       : StoreSyncState::LocalDemoReady;
     m_lastError = ErrorCode::Ok;
     return Result::success();
+}
+
+Result StoreModule::mergeCatalogDocument(const StoreCatalogDocument& doc,
+                                         CatalogSourceSummary& outSummary,
+                                         ErrorLog* log) noexcept {
+    outSummary = CatalogSourceSummary{};
+    outSummary.sourceName = !doc.sourceLabel.empty()
+                                ? doc.sourceLabel
+                                : (!doc.catalogName.empty() ? doc.catalogName : std::string("External Catalog"));
+
+    if (m_indexById.empty() && !m_doc.items.empty()) {
+        rebuildIdMap();
+    }
+
+    for (const StoreCatalogItem& item : doc.items) {
+        if (item.id.empty() || item.title.empty()) continue;
+        const std::string key = toLowerAscii(item.id);
+        const auto it = m_indexById.find(key);
+        if (it != m_indexById.end() && it->second < m_doc.items.size()) {
+            m_doc.items[it->second] = item;
+            ++outSummary.updatedCount;
+        } else if (m_doc.items.size() < CatalogJsonParser::kMaxCatalogItems) {
+            const std::size_t newIdx = m_doc.items.size();
+            m_doc.items.push_back(item);
+            m_indexById.emplace(key, newIdx);
+            ++outSummary.addedCount;
+        }
+    }
+
+    m_mergedSources.push_back(outSummary);
+    ++m_revision;
+    if (doc.origin == CatalogOrigin::RemoteAuthorized) {
+        m_syncState = StoreSyncState::RemoteReady;
+    }
+    m_lastError = ErrorCode::Ok;
+    if (log) {
+        log->push(ErrorSeverity::Info, ErrorCode::Ok, "store",
+                  "Merged additional store catalog source.");
+    }
+    return Result::success();
+}
+
+Result StoreModule::mergeFromJson(const std::string& jsonText,
+                                  CatalogOrigin defaultOrigin,
+                                  const std::string& sourceLabelOverride,
+                                  CatalogSourceSummary& outSummary,
+                                  ErrorLog* log) noexcept {
+    outSummary = CatalogSourceSummary{};
+    StoreCatalogDocument parsed;
+    const Result res = CatalogJsonParser::parseStoreCatalog(jsonText, defaultOrigin, parsed, log);
+    if (!res.ok()) {
+        m_lastError = res.code;
+        return res;
+    }
+    if (!sourceLabelOverride.empty()) {
+        parsed.sourceLabel = sourceLabelOverride;
+    }
+    return mergeCatalogDocument(parsed, outSummary, log);
+}
+
+Result StoreModule::mergeLocalCatalogFile(const StorageEngine& storage,
+                                          const char* path,
+                                          const std::string& sourceLabelOverride,
+                                          CatalogSourceSummary& outSummary,
+                                          ErrorLog* log) noexcept {
+    outSummary = CatalogSourceSummary{};
+    std::string raw;
+    const Result readRes = storage.readTextFile(
+        path, raw, CatalogJsonParser::kMaxCatalogJsonBytes, log);
+    if (!readRes.ok()) {
+        m_lastError = readRes.code;
+        return readRes;
+    }
+    return mergeFromJson(raw, CatalogOrigin::LocalDemonstration, sourceLabelOverride, outSummary, log);
 }
 
 Result StoreModule::beginRemoteRefresh(NetworkEngine& net, ErrorLog* log) noexcept {
@@ -162,6 +261,9 @@ bool StoreModule::pollRemoteRefresh(NetworkEngine& net, ErrorLog* log) noexcept 
     }
 
     m_doc = remoteDoc;
+    m_mergedSources.clear();
+    rebuildIdMap();
+    ++m_revision;
     m_lastError = ErrorCode::Ok;
     m_syncState = StoreSyncState::RemoteReady;
     m_statusMessage = "Remote catalog synchronized.";
@@ -170,16 +272,17 @@ bool StoreModule::pollRemoteRefresh(NetworkEngine& net, ErrorLog* log) noexcept 
 
 std::vector<std::size_t> StoreModule::queryIndices(StoreCategoryFilter category,
                                                    const std::string& searchQuery) const {
+    const std::string qLower = toLowerAscii(searchQuery);
     std::vector<std::size_t> out;
     out.reserve(m_doc.items.size());
     for (std::size_t i = 0; i < m_doc.items.size(); ++i) {
         const StoreCatalogItem& item = m_doc.items[i];
         if (!matchesCategory(item, category)) continue;
-        if (!searchQuery.empty() &&
-            !containsCaseInsensitive(item.title, searchQuery) &&
-            !containsCaseInsensitive(item.subtitle, searchQuery) &&
-            !containsCaseInsensitive(item.category, searchQuery) &&
-            !containsCaseInsensitive(item.sourceAttribution, searchQuery)) {
+        if (!qLower.empty() &&
+            !containsCaseInsensitive(item.title, qLower) &&
+            !containsCaseInsensitive(item.subtitle, qLower) &&
+            !containsCaseInsensitive(item.category, qLower) &&
+            !containsCaseInsensitive(item.sourceAttribution, qLower)) {
             continue;
         }
         out.push_back(i);
@@ -221,9 +324,9 @@ Result StoreModule::queueDownloadForItem(std::size_t itemIndex,
     }
 
     const Result res = queue.enqueue(item.title, item.packageUrl, destPath,
-                                     item.sizeBytes, item.sha256, outJobId, log);
+                                     item.sizeBytes, item.sha256, outJobId, log, item.category);
     if (res.ok()) {
-        m_statusMessage = "Queued verified download foundation job.";
+        m_statusMessage = "Queued verified download job.";
     }
     return res;
 }

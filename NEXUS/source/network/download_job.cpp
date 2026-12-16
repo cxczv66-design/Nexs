@@ -1,10 +1,13 @@
 #include "download_job.hpp"
 #include "../compatibility/compat_layer.hpp"
 #include "../core/nexus_error.hpp"
+#include "../storage/storage_engine.hpp"
 
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <sstream>
 #include <sys/stat.h>
 
 namespace nexus {
@@ -132,6 +135,49 @@ bool isValidSha256Hex(const std::string& hex) noexcept {
     return true;
 }
 
+std::string sanitizeTsvField(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c == '\t' || c == '\n' || c == '\r') {
+            out.push_back(' ');
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+bool parseU64Field(const std::string& s, u64& out) noexcept {
+    if (s.empty()) return false;
+    char* endPtr = nullptr;
+    const unsigned long long val = std::strtoull(s.c_str(), &endPtr, 10);
+    if (!endPtr || *endPtr != '\0') return false;
+    out = static_cast<u64>(val);
+    return true;
+}
+
+std::vector<std::string> splitTabLine(const std::string& line) {
+    std::vector<std::string> cols;
+    std::size_t start = 0;
+    while (start <= line.size()) {
+        const std::size_t tab = line.find('\t', start);
+        if (tab == std::string::npos) {
+            cols.push_back(line.substr(start));
+            break;
+        }
+        cols.push_back(line.substr(start, tab - start));
+        start = tab + 1;
+    }
+    return cols;
+}
+
+bool isDisconnectError(ErrorCode code) noexcept {
+    return code == ErrorCode::NetworkOffline ||
+           code == ErrorCode::NetworkTimeout ||
+           code == ErrorCode::DnsFailed;
+}
+
 } // namespace
 
 std::string Sha256::digestHex(const u8* data, std::size_t length) {
@@ -220,7 +266,8 @@ Result DownloadQueue::enqueue(const std::string& title,
                               u64 expectedSizeBytes,
                               const std::string& expectedSha256,
                               u32& outJobId,
-                              ErrorLog* log) noexcept {
+                              ErrorLog* log,
+                              const std::string& categoryTag) noexcept {
     outJobId = 0;
 
     ParsedUrl parsed;
@@ -259,9 +306,15 @@ Result DownloadQueue::enqueue(const std::string& title,
     job.destinationPath = destinationPath;
     job.tempPath = destinationPath + ".part";
     job.expectedSha256 = expectedSha256;
+    job.categoryTag = categoryTag.empty() ? std::string("PKG") : categoryTag;
     job.expectedSizeBytes = expectedSizeBytes;
     job.totalBytes = expectedSizeBytes;
     job.state = DownloadState::Queued;
+
+    u64 existingPart = 0;
+    if (getFileSize(job.tempPath.c_str(), existingPart) && existingPart > 0) {
+        job.downloadedBytes = existingPart;
+    }
 
     outJobId = job.jobId;
     m_jobs.push_back(job);
@@ -295,6 +348,16 @@ std::size_t DownloadQueue::activeOrQueuedCount() const noexcept {
     return count;
 }
 
+u32 DownloadQueue::aggregateSpeedBytesPerSec() const noexcept {
+    u64 total = 0;
+    for (const auto& j : m_jobs) {
+        if (j.state == DownloadState::Downloading || j.state == DownloadState::Probing) {
+            total += j.speedBytesPerSec;
+        }
+    }
+    return static_cast<u32>(total > 0xFFFFFFFFull ? 0xFFFFFFFFull : total);
+}
+
 void DownloadQueue::clearFinished() noexcept {
     std::vector<DownloadJob> kept;
     kept.reserve(m_jobs.size());
@@ -304,6 +367,134 @@ void DownloadQueue::clearFinished() noexcept {
         }
     }
     m_jobs.swap(kept);
+}
+
+Result DownloadQueue::finalizeHttpResponse(DownloadJob& job,
+                                           u64 existingPartSize,
+                                           const HttpResponse& resp,
+                                           ErrorLog* log) noexcept {
+    if (job.state == DownloadState::Paused) {
+        job.speedBytesPerSec = 0;
+        return Result::success();
+    }
+
+    if (job.state == DownloadState::Cancelled || resp.cancelled || resp.error == ErrorCode::NetworkCancelled) {
+        std::remove(job.tempPath.c_str());
+        job.downloadedBytes = 0;
+        job.speedBytesPerSec = 0;
+        job.state = DownloadState::Cancelled;
+        job.lastError = ErrorCode::NetworkCancelled;
+        job.errorDetail = "Cancelled";
+        return Result::fail(ErrorCode::NetworkCancelled);
+    }
+
+    if (!resp.ok()) {
+        job.speedBytesPerSec = 0;
+        const ErrorCode err = resp.error != ErrorCode::Ok ? resp.error : ErrorCode::HttpError;
+        if (isDisconnectError(err)) {
+            job.state = DownloadState::Paused;
+            job.interruptedByDisconnect = true;
+            job.lastError = err;
+            job.errorDetail = resp.errorDetail.empty() ? "Disconnected - waiting for HTTP 206 resume" : resp.errorDetail;
+            return Result::fail(err);
+        }
+        job.state = DownloadState::Failed;
+        job.interruptedByDisconnect = false;
+        job.lastError = err;
+        job.errorDetail = resp.errorDetail;
+        return Result::fail(err);
+    }
+
+    job.serverSupportsRanges = resp.acceptRangesBytes;
+
+    // Strict resume rule: append ONLY when server returned 206 + Accept-Ranges: bytes + matching start offset
+    const bool hasPart = existingPartSize > 0;
+    const bool validResume206 = hasPart &&
+                                resp.statusCode == 206 &&
+                                resp.acceptRangesBytes &&
+                                resp.hasContentRange &&
+                                resp.contentRangeStart == existingPartSize;
+
+    const char* openMode = validResume206 ? "ab" : "wb";
+    std::FILE* fp = std::fopen(job.tempPath.c_str(), openMode);
+    if (!fp) {
+        job.speedBytesPerSec = 0;
+        job.state = DownloadState::Failed;
+        job.lastError = ErrorCode::IoOpenFailed;
+        job.errorDetail = "Unable to open staging .part file";
+        return Result::fail(ErrorCode::IoOpenFailed);
+    }
+
+    if (!resp.body.empty()) {
+        const std::size_t written = std::fwrite(resp.body.data(), 1, resp.body.size(), fp);
+        if (written != resp.body.size()) {
+            std::fclose(fp);
+            job.speedBytesPerSec = 0;
+            job.state = DownloadState::Failed;
+            job.lastError = ErrorCode::DiskFull;
+            job.errorDetail = "Write failed to .part staging file";
+            return Result::fail(ErrorCode::DiskFull);
+        }
+    }
+    std::fclose(fp);
+
+    job.resumedFromPartial = validResume206;
+    job.interruptedByDisconnect = false;
+    job.speedBytesPerSec = static_cast<u32>(resp.body.size() > 0 ? resp.body.size() : 0);
+    if (validResume206) {
+        job.downloadedBytes = existingPartSize + resp.body.size();
+        job.totalBytes = resp.contentRangeTotal > 0 ? resp.contentRangeTotal : job.downloadedBytes;
+    } else {
+        job.downloadedBytes = resp.body.size();
+        job.totalBytes = resp.hasContentLength ? resp.contentLength : resp.body.size();
+    }
+
+    job.state = DownloadState::Verifying;
+
+    if (job.expectedSizeBytes > 0 && job.downloadedBytes != job.expectedSizeBytes) {
+        std::remove(job.tempPath.c_str());
+        job.speedBytesPerSec = 0;
+        job.state = DownloadState::Failed;
+        job.lastError = ErrorCode::ChecksumMismatch;
+        job.errorDetail = "Downloaded byte count mismatch";
+        if (log) {
+            log->push(ErrorSeverity::Error, ErrorCode::ChecksumMismatch,
+                      "download", "Downloaded size does not match catalog metadata.");
+        }
+        return Result::fail(ErrorCode::ChecksumMismatch);
+    }
+
+    if (!job.expectedSha256.empty()) {
+        std::string actualHex;
+        if (!Sha256::digestFileHex(job.tempPath.c_str(), actualHex) ||
+            !Sha256::equalsHexIgnoreCase(actualHex, job.expectedSha256)) {
+            std::remove(job.tempPath.c_str());
+            job.speedBytesPerSec = 0;
+            job.state = DownloadState::Failed;
+            job.lastError = ErrorCode::ChecksumMismatch;
+            job.errorDetail = "SHA-256 verification failed";
+            if (log) {
+                log->push(ErrorSeverity::Error, ErrorCode::ChecksumMismatch,
+                          "download", "SHA-256 checksum mismatch; staging file removed.");
+            }
+            return Result::fail(ErrorCode::ChecksumMismatch);
+        }
+    }
+
+    std::remove(job.destinationPath.c_str());
+    if (std::rename(job.tempPath.c_str(), job.destinationPath.c_str()) != 0) {
+        job.speedBytesPerSec = 0;
+        job.state = DownloadState::Failed;
+        job.lastError = ErrorCode::IoWriteFailed;
+        job.errorDetail = "Failed to finalize staging .part file";
+        return Result::fail(ErrorCode::IoWriteFailed);
+    }
+
+    job.speedBytesPerSec = 0;
+    job.state = DownloadState::Completed;
+    job.lastError = ErrorCode::Ok;
+    job.errorDetail.clear();
+    return Result::success();
 }
 
 Result DownloadQueue::processJob(u32 jobId,
@@ -338,103 +529,309 @@ Result DownloadQueue::processJob(u32 jobId,
 
     job->state = DownloadState::Downloading;
     const HttpResponse resp = net.getBlocking(req, log);
+    return finalizeHttpResponse(*job, hasPart ? existingPartSize : 0u, resp, log);
+}
 
-    if (resp.cancelled || resp.error == ErrorCode::NetworkCancelled) {
-        std::remove(job->tempPath.c_str());
-        job->downloadedBytes = 0;
-        job->state = DownloadState::Cancelled;
-        job->lastError = ErrorCode::NetworkCancelled;
-        job->errorDetail = "Cancelled";
-        return Result::fail(ErrorCode::NetworkCancelled);
+Result DownloadQueue::pauseJob(u32 jobId, NetworkEngine* net, ErrorLog* log) noexcept {
+    DownloadJob* job = findMutableJob(jobId);
+    if (!job) return Result::fail(ErrorCode::InvalidArgument);
+    if (job->state == DownloadState::Completed || job->state == DownloadState::Cancelled) {
+        return Result::fail(ErrorCode::InvalidArgument);
     }
 
-    if (!resp.ok()) {
-        job->state = DownloadState::Failed;
-        job->lastError = resp.error != ErrorCode::Ok ? resp.error : ErrorCode::HttpError;
-        job->errorDetail = resp.errorDetail;
-        return Result::fail(job->lastError);
+    if (job->asyncInFlight && net) {
+        net->cancelActiveRequest();
+    }
+    job->asyncInFlight = false;
+    job->activeRequestId = 0;
+    job->interruptedByDisconnect = false;
+    job->speedBytesPerSec = 0;
+    job->state = DownloadState::Paused;
+    u64 partSize = 0;
+    if (getFileSize(job->tempPath.c_str(), partSize)) {
+        job->downloadedBytes = partSize;
+    }
+    if (log) {
+        log->push(ErrorSeverity::Info, ErrorCode::Ok,
+                  "download", "Paused download; preserved .part staging file.");
+    }
+    return Result::success();
+}
+
+Result DownloadQueue::resumeJob(u32 jobId, ErrorLog* log) noexcept {
+    DownloadJob* job = findMutableJob(jobId);
+    if (!job) return Result::fail(ErrorCode::InvalidArgument);
+    if (job->state == DownloadState::Completed || job->state == DownloadState::Cancelled) {
+        return Result::fail(ErrorCode::InvalidArgument);
     }
 
-    job->serverSupportsRanges = resp.acceptRangesBytes;
-
-    // Strict resume rule: append ONLY when server returned 206 + Accept-Ranges: bytes + matching start offset
-    const bool validResume206 = hasPart &&
-                                resp.statusCode == 206 &&
-                                resp.acceptRangesBytes &&
-                                resp.hasContentRange &&
-                                resp.contentRangeStart == existingPartSize;
-
-    const char* openMode = validResume206 ? "ab" : "wb";
-    std::FILE* fp = std::fopen(job->tempPath.c_str(), openMode);
-    if (!fp) {
-        job->state = DownloadState::Failed;
-        job->lastError = ErrorCode::IoOpenFailed;
-        job->errorDetail = "Unable to open staging .part file";
-        return Result::fail(ErrorCode::IoOpenFailed);
+    u64 partSize = 0;
+    if (getFileSize(job->tempPath.c_str(), partSize)) {
+        job->downloadedBytes = partSize;
     }
-
-    if (!resp.body.empty()) {
-        const std::size_t written = std::fwrite(resp.body.data(), 1, resp.body.size(), fp);
-        if (written != resp.body.size()) {
-            std::fclose(fp);
-            job->state = DownloadState::Failed;
-            job->lastError = ErrorCode::DiskFull;
-            job->errorDetail = "Write failed to .part staging file";
-            return Result::fail(ErrorCode::DiskFull);
-        }
-    }
-    std::fclose(fp);
-
-    job->resumedFromPartial = validResume206;
-    if (validResume206) {
-        job->downloadedBytes = existingPartSize + resp.body.size();
-        job->totalBytes = resp.contentRangeTotal > 0 ? resp.contentRangeTotal : job->downloadedBytes;
-    } else {
-        job->downloadedBytes = resp.body.size();
-        job->totalBytes = resp.hasContentLength ? resp.contentLength : resp.body.size();
-    }
-
-    job->state = DownloadState::Verifying;
-
-    if (job->expectedSizeBytes > 0 && job->downloadedBytes != job->expectedSizeBytes) {
-        std::remove(job->tempPath.c_str());
-        job->state = DownloadState::Failed;
-        job->lastError = ErrorCode::ChecksumMismatch;
-        job->errorDetail = "Downloaded byte count mismatch";
-        if (log) {
-            log->push(ErrorSeverity::Error, ErrorCode::ChecksumMismatch,
-                      "download", "Downloaded size does not match catalog metadata.");
-        }
-        return Result::fail(ErrorCode::ChecksumMismatch);
-    }
-
-    if (!job->expectedSha256.empty()) {
-        std::string actualHex;
-        if (!Sha256::digestFileHex(job->tempPath.c_str(), actualHex) ||
-            !Sha256::equalsHexIgnoreCase(actualHex, job->expectedSha256)) {
-            std::remove(job->tempPath.c_str());
-            job->state = DownloadState::Failed;
-            job->lastError = ErrorCode::ChecksumMismatch;
-            job->errorDetail = "SHA-256 verification failed";
-            if (log) {
-                log->push(ErrorSeverity::Error, ErrorCode::ChecksumMismatch,
-                          "download", "SHA-256 checksum mismatch; staging file removed.");
-            }
-            return Result::fail(ErrorCode::ChecksumMismatch);
-        }
-    }
-
-    std::remove(job->destinationPath.c_str());
-    if (std::rename(job->tempPath.c_str(), job->destinationPath.c_str()) != 0) {
-        job->state = DownloadState::Failed;
-        job->lastError = ErrorCode::IoWriteFailed;
-        job->errorDetail = "Failed to finalize staging .part file";
-        return Result::fail(ErrorCode::IoWriteFailed);
-    }
-
-    job->state = DownloadState::Completed;
+    job->interruptedByDisconnect = false;
     job->lastError = ErrorCode::Ok;
     job->errorDetail.clear();
+    job->state = DownloadState::Queued;
+    if (log) {
+        log->push(ErrorSeverity::Info, ErrorCode::Ok,
+                  "download", "Resumed download job into queue.");
+    }
+    return Result::success();
+}
+
+Result DownloadQueue::retryJob(u32 jobId, ErrorLog* log) noexcept {
+    DownloadJob* job = findMutableJob(jobId);
+    if (!job) return Result::fail(ErrorCode::InvalidArgument);
+    if (job->state == DownloadState::Completed) {
+        return Result::fail(ErrorCode::InvalidArgument);
+    }
+
+    u64 partSize = 0;
+    if (getFileSize(job->tempPath.c_str(), partSize)) {
+        job->downloadedBytes = partSize;
+    } else {
+        job->downloadedBytes = 0;
+    }
+    job->interruptedByDisconnect = false;
+    job->asyncInFlight = false;
+    job->activeRequestId = 0;
+    job->speedBytesPerSec = 0;
+    job->lastError = ErrorCode::Ok;
+    job->errorDetail.clear();
+    job->state = DownloadState::Queued;
+    if (log) {
+        log->push(ErrorSeverity::Info, ErrorCode::Ok,
+                  "download", "Re-queued download job for retry.");
+    }
+    return Result::success();
+}
+
+std::size_t DownloadQueue::autoResumeDisconnected(NetworkEngine& net, ErrorLog* log) noexcept {
+    if (!net.isOnline()) return 0;
+    std::size_t count = 0;
+    for (auto& j : m_jobs) {
+        if (j.interruptedByDisconnect &&
+            (j.state == DownloadState::Paused || j.state == DownloadState::Failed)) {
+            u64 partSize = 0;
+            if (getFileSize(j.tempPath.c_str(), partSize)) {
+                j.downloadedBytes = partSize;
+            }
+            j.interruptedByDisconnect = false;
+            j.lastError = ErrorCode::Ok;
+            j.errorDetail.clear();
+            j.state = DownloadState::Queued;
+            ++count;
+        }
+    }
+    if (count > 0 && log) {
+        log->push(ErrorSeverity::Info, ErrorCode::Ok,
+                  "download", "Network restored; auto-resumed interrupted downloads.");
+    }
+    return count;
+}
+
+bool DownloadQueue::stepBackgroundDownloads(NetworkEngine& net, ErrorLog* log) noexcept {
+    if (m_jobs.empty()) return false;
+
+    net.refreshConnectionState(log);
+    if (!net.isOnline()) {
+        bool changed = false;
+        for (auto& j : m_jobs) {
+            if (j.state == DownloadState::Queued ||
+                j.state == DownloadState::Probing ||
+                j.state == DownloadState::Downloading) {
+                j.state = DownloadState::Paused;
+                j.interruptedByDisconnect = true;
+                j.asyncInFlight = false;
+                j.activeRequestId = 0;
+                j.speedBytesPerSec = 0;
+                j.lastError = ErrorCode::NetworkOffline;
+                j.errorDetail = "Offline - paused for auto-resume";
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    bool anyChange = autoResumeDisconnected(net, log) > 0;
+
+    // 1. Poll any in-flight async transfer owned by DownloadQueue
+    DownloadJob* activeJob = nullptr;
+    for (auto& j : m_jobs) {
+        if (j.asyncInFlight) {
+            activeJob = &j;
+            break;
+        }
+    }
+    if (activeJob) {
+        HttpResponse resp;
+        if (!net.pollAsyncResult(resp)) {
+            return anyChange;
+        }
+        if (resp.requestId != 0 && activeJob->activeRequestId != 0 &&
+            resp.requestId != activeJob->activeRequestId) {
+            return anyChange;
+        }
+        activeJob->asyncInFlight = false;
+        activeJob->activeRequestId = 0;
+        const u64 baseBytes = activeJob->resumeBaseBytes;
+        activeJob->resumeBaseBytes = 0;
+        finalizeHttpResponse(*activeJob, baseBytes, resp, log);
+        return true;
+    }
+
+    // 2. Dispatch next queued job if NetworkEngine async slot is free
+    if (net.hasPendingAsync()) {
+        return anyChange;
+    }
+    for (auto& j : m_jobs) {
+        if (j.state != DownloadState::Queued) continue;
+        if (!CompatibilityLayer::isPathSafeForWrite(j.tempPath.c_str(), false) ||
+            !CompatibilityLayer::isPathSafeForWrite(j.destinationPath.c_str(), false)) {
+            j.state = DownloadState::Failed;
+            j.lastError = ErrorCode::SecurityPathBlocked;
+            j.errorDetail = "Blocked unsafe download destination";
+            return true;
+        }
+
+        u64 existingPart = 0;
+        const bool hasPart = getFileSize(j.tempPath.c_str(), existingPart) && existingPart > 0;
+        HttpRequest req;
+        req.url = j.sourceUrl;
+        req.maxResponseBytes = NetworkEngine::kAbsoluteMaxResponseBytes;
+        if (hasPart) {
+            req.hasRangeStart = true;
+            req.rangeStartBytes = existingPart;
+            j.downloadedBytes = existingPart;
+        }
+
+        u32 reqId = 0;
+        if (net.submitAsyncGet(req, reqId, log)) {
+            j.state = DownloadState::Downloading;
+            j.asyncInFlight = true;
+            j.activeRequestId = reqId;
+            j.resumeBaseBytes = hasPart ? existingPart : 0u;
+            return true;
+        }
+        break;
+    }
+
+    return anyChange;
+}
+
+Result DownloadQueue::saveQueue(const StorageEngine& storage, const char* path, ErrorLog* log) const noexcept {
+    if (!path || !CompatibilityLayer::isPathSafeForWrite(path, false)) {
+        return Result::fail(ErrorCode::SecurityPathBlocked);
+    }
+
+    std::ostringstream oss;
+    oss << "NEXUS_DL_QUEUE_V1\n";
+    for (const auto& j : m_jobs) {
+        u8 persistState = static_cast<u8>(j.state);
+        u8 persistInterrupted = j.interruptedByDisconnect ? 1u : 0u;
+        if (j.state == DownloadState::Downloading ||
+            j.state == DownloadState::Probing ||
+            j.state == DownloadState::Verifying) {
+            persistState = static_cast<u8>(DownloadState::Paused);
+            persistInterrupted = 1u;
+        }
+        oss << j.jobId << '\t'
+            << static_cast<unsigned>(persistState) << '\t'
+            << static_cast<unsigned long long>(j.expectedSizeBytes) << '\t'
+            << static_cast<unsigned long long>(j.totalBytes) << '\t'
+            << static_cast<unsigned long long>(j.downloadedBytes) << '\t'
+            << (j.resumedFromPartial ? 1u : 0u) << '\t'
+            << static_cast<unsigned>(persistInterrupted) << '\t'
+            << sanitizeTsvField(j.categoryTag) << '\t'
+            << sanitizeTsvField(j.title) << '\t'
+            << sanitizeTsvField(j.sourceUrl) << '\t'
+            << sanitizeTsvField(j.destinationPath) << '\t'
+            << sanitizeTsvField(j.expectedSha256) << '\t'
+            << sanitizeTsvField(j.errorDetail) << '\n';
+    }
+    return storage.writeTextFileAtomic(path, oss.str(), false, log);
+}
+
+Result DownloadQueue::loadQueue(const StorageEngine& storage, const char* path, ErrorLog* log) noexcept {
+    if (!path) return Result::fail(ErrorCode::InvalidArgument);
+    std::string raw;
+    const Result r = storage.readTextFile(path, raw, StorageEngine::kMaxConfigFileBytes * 4u, log);
+    if (!r.ok()) {
+        return r;
+    }
+
+    std::istringstream iss(raw);
+    std::string header;
+    if (!std::getline(iss, header)) {
+        return Result::fail(ErrorCode::ParseError);
+    }
+    if (!header.empty() && header.back() == '\r') {
+        header.pop_back();
+    }
+    if (header != "NEXUS_DL_QUEUE_V1") {
+        return Result::fail(ErrorCode::ParseError);
+    }
+
+    std::vector<DownloadJob> loaded;
+    u32 maxId = 0;
+    std::string line;
+    while (std::getline(iss, line) && loaded.size() < kMaxJobs) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        const std::vector<std::string> cols = splitTabLine(line);
+        if (cols.size() < 12) continue;
+
+        u64 jid = 0, stVal = 0, expSz = 0, totSz = 0, dlSz = 0, resFlag = 0, intFlag = 0;
+        if (!parseU64Field(cols[0], jid) || !parseU64Field(cols[1], stVal) ||
+            !parseU64Field(cols[2], expSz) || !parseU64Field(cols[3], totSz) ||
+            !parseU64Field(cols[4], dlSz) || !parseU64Field(cols[5], resFlag) ||
+            !parseU64Field(cols[6], intFlag)) {
+            continue;
+        }
+        if (stVal > static_cast<u64>(DownloadState::Failed)) continue;
+
+        ParsedUrl parsed;
+        if (!NetworkEngine::parseHttpUrl(cols[9], parsed)) continue;
+        if (!CompatibilityLayer::isPathSafeForWrite(cols[10].c_str(), false)) continue;
+        if (!isValidSha256Hex(cols[11])) continue;
+
+        DownloadJob j;
+        j.jobId = static_cast<u32>(jid > 0 ? jid : (maxId + 1));
+        if (j.jobId > maxId) maxId = j.jobId;
+        j.state = static_cast<DownloadState>(stVal);
+        if (j.state == DownloadState::Downloading ||
+            j.state == DownloadState::Probing ||
+            j.state == DownloadState::Verifying) {
+            j.state = DownloadState::Paused;
+            j.interruptedByDisconnect = true;
+        } else {
+            j.interruptedByDisconnect = (intFlag != 0);
+        }
+        j.expectedSizeBytes = expSz;
+        j.totalBytes = totSz;
+        j.downloadedBytes = dlSz;
+        j.resumedFromPartial = (resFlag != 0);
+        j.categoryTag = cols[7].empty() ? std::string("PKG") : cols[7];
+        j.title = cols[8];
+        j.sourceUrl = cols[9];
+        j.destinationPath = cols[10];
+        j.tempPath = j.destinationPath + ".part";
+        j.expectedSha256 = cols[11];
+        if (cols.size() > 12) {
+            j.errorDetail = cols[12];
+        }
+
+        u64 partBytes = 0;
+        if (j.state != DownloadState::Completed && j.state != DownloadState::Cancelled &&
+            getFileSize(j.tempPath.c_str(), partBytes)) {
+            j.downloadedBytes = partBytes;
+        }
+        loaded.push_back(j);
+    }
+
+    m_jobs.swap(loaded);
+    m_nextJobId = maxId + 1;
     return Result::success();
 }
 
@@ -445,6 +842,10 @@ Result DownloadQueue::cancelAndCleanup(u32 jobId, ErrorLog* log) noexcept {
     if (CompatibilityLayer::isPathSafeForWrite(job->tempPath.c_str(), false)) {
         std::remove(job->tempPath.c_str());
     }
+    job->asyncInFlight = false;
+    job->activeRequestId = 0;
+    job->interruptedByDisconnect = false;
+    job->speedBytesPerSec = 0;
     job->downloadedBytes = 0;
     job->state = DownloadState::Cancelled;
     job->lastError = ErrorCode::NetworkCancelled;

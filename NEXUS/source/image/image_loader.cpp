@@ -243,33 +243,73 @@ ImageData ImageLoader::generateFallbackCover(const char* titleId, Color primary,
     img.pixels.resize(static_cast<std::size_t>(img.width) * img.height);
 
     const u32 h = hashString32(titleId);
-    const u8 shiftR = static_cast<u8>((h & 0x1Fu));
-    const u8 shiftB = static_cast<u8>(((h >> 8) & 0x1Fu));
+    const u32 shiftR = (h & 0x1Fu);
+    const u32 shiftG = ((h >> 5) & 0x0Fu);
+    const u32 shiftB = ((h >> 9) & 0x1Fu);
+    const i32 cx = static_cast<i32>(img.width / 2u);
+    const i32 cy = static_cast<i32>((img.height * 46u) / 100u);
+    const i32 rad = static_cast<i32>(std::min(img.width, img.height) / 3u);
+    const i32 radSq = std::max<i32>(1, rad * rad);
+    const i32 innerRadSq = std::max<i32>(1, (rad * 55) / 100 * ((rad * 55) / 100));
 
     for (u32 y = 0; y < img.height; ++y) {
         const u32 ty = (y * 255u) / (img.height > 1 ? img.height - 1 : 1);
+        const i32 dy = static_cast<i32>(y) - cy;
+        const bool topRibbon = (y >= 4 && y <= 6);
+        const bool botFooter = (y + 18 >= img.height && y + 2 < img.height);
         for (u32 x = 0; x < img.width; ++x) {
             const u32 tx = (x * 255u) / (img.width > 1 ? img.width - 1 : 1);
-            const u8 r = static_cast<u8>(std::min<u32>(255u, 14 + (primary.r * (255u - ty) + secondary.r * ty) / 700u + shiftR));
-            const u8 g = static_cast<u8>(std::min<u32>(255u, 18 + (primary.g * (255u - tx) + secondary.g * tx) / 720u));
-            const u8 b = static_cast<u8>(std::min<u32>(255u, 32 + (primary.b * (255u - ty) + secondary.b * ty) / 560u + shiftB));
+            const i32 dx = static_cast<i32>(x) - cx;
 
-            const bool border = (x < 2 || y < 2 || x + 2 >= img.width || y + 2 >= img.height);
-            const bool diagStripe = (((x + y + (h % 32u)) % 36u) < 2u);
-            if (border) {
-                img.pixels[static_cast<std::size_t>(y) * img.width + x] =
-                    (0xFFu << 24) | (static_cast<u32>(primary.r) << 16) |
-                    (static_cast<u32>(primary.g) << 8) | primary.b;
-            } else if (diagStripe) {
-                img.pixels[static_cast<std::size_t>(y) * img.width + x] =
-                    (0xFFu << 24) | (static_cast<u32>(std::min<u32>(255u, r + 18u)) << 16) |
-                    (static_cast<u32>(std::min<u32>(255u, g + 22u)) << 8) |
-                    std::min<u32>(255u, b + 28u);
-            } else {
-                img.pixels[static_cast<std::size_t>(y) * img.width + x] =
-                    (0xFFu << 24) | (static_cast<u32>(r) << 16) |
-                    (static_cast<u32>(g) << 8) | b;
+            // Deep obsidian radial base + dual neon diagonal wash
+            const u32 blend = (tx + ty) >> 1;
+            u32 r = 8 + (primary.r * (255u - blend) + secondary.r * blend) / 420u + (shiftR >> 1);
+            u32 g = 11 + (primary.g * (255u - tx) + secondary.g * tx) / 460u + (shiftG >> 1);
+            u32 b = 22 + (primary.b * (255u - ty) + secondary.b * ty) / 320u + (shiftB >> 1);
+
+            // Central neon spotlight aura
+            const i32 d2 = dx * dx + dy * dy;
+            if (d2 < radSq * 2) {
+                const u32 aura = static_cast<u32>(((radSq * 2 - d2) * 140) / (radSq * 2));
+                r += (primary.r * aura) / 360u;
+                g += (primary.g * aura) / 360u;
+                b += (primary.b * aura) / 360u;
             }
+
+            // Geometric diamond/hex emblem in cover center
+            const i32 manhattan = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+            const bool diamondRing = (manhattan >= rad - 4 && manhattan <= rad - 1);
+            const bool coreOrb = (d2 <= innerRadSq && d2 >= innerRadSq - 220);
+            const bool diagStripe = (((x + y + (h % 28u)) % 28u) < 2u);
+            const bool border = (x < 2 || y < 2 || x + 2 >= img.width || y + 2 >= img.height);
+
+            if (border) {
+                r = (y < img.height / 2) ? primary.r : secondary.r;
+                g = (y < img.height / 2) ? primary.g : secondary.g;
+                b = (y < img.height / 2) ? primary.b : secondary.b;
+            } else if (topRibbon && x > 6 && x + 6 < img.width) {
+                r = primary.r;
+                g = primary.g;
+                b = primary.b;
+            } else if (diamondRing || coreOrb) {
+                r = std::min<u32>(255u, (r + primary.r + 140u) / 2u);
+                g = std::min<u32>(255u, (g + primary.g + 150u) / 2u);
+                b = std::min<u32>(255u, (b + primary.b + 165u) / 2u);
+            } else if (botFooter) {
+                r = (r * 3u) / 5u;
+                g = (g * 3u) / 5u;
+                b = (b * 3u) / 5u + 8u;
+            } else if (diagStripe) {
+                r = std::min<u32>(255u, r + 14u);
+                g = std::min<u32>(255u, g + 18u);
+                b = std::min<u32>(255u, b + 26u);
+            }
+
+            r = std::min<u32>(255u, r);
+            g = std::min<u32>(255u, g);
+            b = std::min<u32>(255u, b);
+            img.pixels[static_cast<std::size_t>(y) * img.width + x] =
+                (0xFFu << 24) | (r << 16) | (g << 8) | b;
         }
     }
     return img;

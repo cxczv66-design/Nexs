@@ -21,7 +21,9 @@ enum class PadButton : u32 {
     L2       = 1u << 10,
     R2       = 1u << 11,
     Start    = 1u << 12,
-    Select   = 1u << 13
+    Select   = 1u << 13,
+    L3       = 1u << 14,
+    R3       = 1u << 15
 };
 
 struct PadState {
